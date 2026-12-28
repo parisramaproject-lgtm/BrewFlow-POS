@@ -673,6 +673,253 @@ test('petty cash kasir: pembelian hasil konfirmasi tidak dihitung dobel, petty e
   assert.equal(m.operatingNetProfit, 251000);
 });
 
+test('keuntungan kafe, pengeluaran per metode bayar, tunggakan lintas bulan, dan saldo akhir QRIS & Tunai', () => {
+  const localIso = (y: number, mZeroBased: number, d: number, h = 10) =>
+    new Date(y, mZeroBased, d, h, 0, 0).toISOString();
+  const novNow = new Date(2026, 10, 29, 12, 0, 0);
+
+  const baseOrder = SAMPLE_ORDERS[0];
+  const orders: OrderRecord[] = [
+    {
+      ...baseOrder,
+      id: 'ord-oct-qris',
+      order_number: 'BF-261010-001',
+      subtotal: 200000,
+      discount_amount: 0,
+      tax_amount: 0,
+      total_amount: 200000,
+      payment_method: 'qris',
+      status: 'completed',
+      items: [],
+      created_at: localIso(2026, 9, 10),
+    },
+    {
+      ...baseOrder,
+      id: 'ord-nov-qris',
+      order_number: 'BF-261110-001',
+      subtotal: 100000,
+      discount_amount: 0,
+      tax_amount: 0,
+      total_amount: 100000,
+      payment_method: 'qris',
+      status: 'completed',
+      items: [
+        {
+          id: 'oi-nov-qris',
+          menu_id: 'menu-1',
+          menu_name: 'Es Kopi Susu',
+          quantity: 2,
+          unit_price: 50000,
+          unit_hpp: 5000,
+          subtotal: 100000,
+        },
+      ],
+      created_at: localIso(2026, 10, 10),
+    },
+    {
+      ...baseOrder,
+      id: 'ord-nov-cash',
+      order_number: 'BF-261111-001',
+      subtotal: 50000,
+      discount_amount: 0,
+      tax_amount: 0,
+      total_amount: 50000,
+      payment_method: 'cash',
+      status: 'completed',
+      items: [],
+      created_at: localIso(2026, 10, 11),
+    },
+  ];
+
+  const basePurchase = SAMPLE_PURCHASES[0];
+  const purchases: PurchaseRecord[] = [
+    {
+      ...basePurchase,
+      id: 'pur-oct-cash',
+      invoice_number: 'INV-OCT-CASH',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 30000,
+      payment_method: 'cash',
+      payment_status: 'paid',
+      paid_at: localIso(2026, 9, 5),
+      purchase_date: localIso(2026, 9, 5),
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'pur-oct-unpaid',
+      invoice_number: 'INV-OCT-UNPAID',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 40000,
+      payment_method: 'transfer',
+      payment_status: 'unpaid',
+      purchase_date: localIso(2026, 9, 15),
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'pur-oct-settled-debit',
+      invoice_number: 'INV-OCT-SETTLED',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 55000,
+      payment_method: 'transfer',
+      settlement_payment_method: 'debit',
+      payment_status: 'paid',
+      paid_at: localIso(2026, 10, 15),
+      purchase_date: localIso(2026, 9, 18),
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'pur-nov-salary',
+      invoice_number: 'INV-NOV-SALARY',
+      expense_category: 'gaji_karyawan',
+      total_cost: 150000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      paid_at: localIso(2026, 10, 5),
+      purchase_date: localIso(2026, 10, 5),
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'pur-nov-utility-cash',
+      invoice_number: 'INV-NOV-UTIL',
+      expense_category: 'listrik_air_internet',
+      total_cost: 25000,
+      payment_method: 'cash',
+      payment_status: 'paid',
+      paid_at: localIso(2026, 10, 6),
+      purchase_date: localIso(2026, 10, 6),
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'pur-nov-stock-qris',
+      invoice_number: 'INV-NOV-QRIS',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 60000,
+      payment_method: 'qris',
+      payment_status: 'paid',
+      paid_at: localIso(2026, 10, 7),
+      purchase_date: localIso(2026, 10, 7),
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'pur-nov-unpaid',
+      invoice_number: 'INV-NOV-UNPAID',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 30000,
+      payment_method: 'transfer',
+      payment_status: 'unpaid',
+      purchase_date: localIso(2026, 10, 20),
+      items: [],
+    },
+  ];
+
+  const financeIncomes: FinanceIncomeRecord[] = [
+    {
+      id: 'inc-nov-cash',
+      category: 'catering_event',
+      source_name: 'Kantor',
+      reference_number: 'INC-CASH-01',
+      amount: 20000,
+      payment_method: 'cash',
+      recorded_by_name: 'Owner',
+      income_date: localIso(2026, 10, 12),
+    },
+    {
+      id: 'inc-nov-transfer',
+      category: 'catering_event',
+      source_name: 'Kantor',
+      reference_number: 'INC-TRF-01',
+      amount: 70000,
+      payment_method: 'transfer',
+      recorded_by_name: 'Owner',
+      income_date: localIso(2026, 10, 13),
+    },
+  ];
+
+  const pettyCashTransactions = [
+    {
+      id: 'pc-nov-expense',
+      reference_number: 'PC-NOV-01',
+      entry_type: 'expense' as const,
+      category: 'lainnya' as const,
+      title: 'Es batu',
+      amount: 12000,
+      transaction_date: localIso(2026, 10, 9),
+      recorded_by_id: 'cashier-1',
+      recorded_by_name: 'Kasir',
+      recorded_by_role: 'cashier' as const,
+      finance_approval_status: 'confirmed' as const,
+    },
+    {
+      id: 'pc-nov-rejected',
+      reference_number: 'PC-NOV-02',
+      entry_type: 'expense' as const,
+      category: 'lainnya' as const,
+      title: 'Ditolak',
+      amount: 5000,
+      transaction_date: localIso(2026, 10, 9),
+      recorded_by_id: 'cashier-1',
+      recorded_by_name: 'Kasir',
+      recorded_by_role: 'cashier' as const,
+      finance_approval_status: 'rejected' as const,
+    },
+  ];
+
+  const m = calculateFinanceDashboardMetrics({
+    orders,
+    purchases,
+    financeIncomes,
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    employeeAllowances: [
+      { ...SAMPLE_ALLOWANCES[0], consumed_at: localIso(2026, 10, 29) },
+    ],
+    pettyCashTransactions,
+    periodFilter: { preset: 'month', now: novNow },
+  });
+
+  // Pendapatan operasional = penjualan ex-pajak 150.000 + non-penjualan 90.000
+  assert.equal(m.operatingRevenue, 240000);
+  assert.equal(m.salesHppCost, 10000);
+  assert.equal(m.cafeGrossProfit, 230000);
+  assert.equal(m.employeeSalaryExpense, 150000);
+  assert.equal(m.otherOperatingExpenses, 25000);
+  assert.equal(m.cafeOperatingExpenses, 150000 + 25000 + 12000 + 5000);
+  assert.equal(m.cafeProfit, 230000 - 192000);
+  assert.equal(m.cafeProfit, m.operatingNetProfit);
+
+  // Pengeluaran per metode bayar (sudah dibayar): QRIS 60.000; Tunai 25.000 + petty 12.000;
+  // Transfer 150.000 (gaji); Kartu Debit 55.000 (tempo Oktober dilunasi November via debit).
+  assert.deepEqual(m.expenseByPaymentMethod, {
+    QRIS: 60000,
+    Tunai: 37000,
+    'Transfer Bank': 150000,
+    'Kartu Debit': 55000,
+  });
+  assert.equal(m.expenseByPaymentMethodTotal, 302000);
+  assert.equal(m.expenseByPaymentMethodTotal, m.totalCashOutflow);
+
+  // Tunggakan = invoice Oktober yang masih belum lunas + invoice November belum lunas.
+  assert.equal(m.outstandingPayableTotal, 70000);
+  assert.equal(m.outstandingPayableCount, 2);
+
+  // Saldo akhir kumulatif: QRIS 200.000 + 100.000 - 60.000 = 240.000
+  assert.equal(m.cashMethodBalances.qris.openingBalance, 200000);
+  assert.equal(m.cashMethodBalances.qris.periodInflow, 100000);
+  assert.equal(m.cashMethodBalances.qris.periodOutflow, 60000);
+  assert.equal(m.cashMethodBalances.qris.endingBalance, 240000);
+  // Tunai: saldo awal -30.000 (pembelian kas Oktober), masuk 50.000 + 20.000, keluar 25.000 + 12.000
+  assert.equal(m.cashMethodBalances.cash.openingBalance, -30000);
+  assert.equal(m.cashMethodBalances.cash.periodInflow, 70000);
+  assert.equal(m.cashMethodBalances.cash.periodOutflow, 37000);
+  assert.equal(m.cashMethodBalances.cash.endingBalance, 3000);
+});
+
 test('klaim jatah karyawan via POS: HPP item jatah dipisah dari HPP penjualan (tidak dobel)', () => {
   const orderNumber = 'BF-261129-001';
   const allowanceOrder: OrderRecord = {

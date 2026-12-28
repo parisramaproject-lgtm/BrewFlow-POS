@@ -1,5 +1,9 @@
 import { getAppSessionToken, supabase } from '../lib/supabase';
 import type { MonthlyOwnerReportMetrics } from '../utils/excelExport';
+import type {
+  CashMethodEndingBalances,
+  ExpenseMethodLabel,
+} from '../utils/financeAnalytics';
 
 export interface OwnerReportEmailBreakdownItem {
   label: string;
@@ -47,6 +51,16 @@ export interface OwnerReportEmailPayload {
     totalOperatingExpensesAll: number;
     operatingNetProfit: number;
     netProfitMarginPercent: number;
+    employeeSalaryExpense: number;
+    otherOperatingExpenses: number;
+    cafeGrossProfit: number;
+    cafeOperatingExpenses: number;
+    cafeProfit: number;
+    expenseByPaymentMethod: Record<ExpenseMethodLabel, number>;
+    expenseByPaymentMethodTotal: number;
+    outstandingPayableTotal: number;
+    outstandingPayableCount: number;
+    cashMethodBalances: CashMethodEndingBalances;
     totalCashInflow: number;
     totalCashOutflow: number;
     estimatedNetCashFlow: number;
@@ -122,6 +136,16 @@ export function buildOwnerReportEmailPayload(params: {
       totalOperatingExpensesAll: metrics.totalOperatingExpensesAll,
       operatingNetProfit: metrics.operatingNetProfit,
       netProfitMarginPercent: metrics.netProfitMarginPercent,
+      employeeSalaryExpense: metrics.employeeSalaryExpense,
+      otherOperatingExpenses: metrics.otherOperatingExpenses,
+      cafeGrossProfit: metrics.cafeGrossProfit,
+      cafeOperatingExpenses: metrics.cafeOperatingExpenses,
+      cafeProfit: metrics.cafeProfit,
+      expenseByPaymentMethod: metrics.expenseByPaymentMethod,
+      expenseByPaymentMethodTotal: metrics.expenseByPaymentMethodTotal,
+      outstandingPayableTotal: metrics.outstandingPayableTotal,
+      outstandingPayableCount: metrics.outstandingPayableCount,
+      cashMethodBalances: metrics.cashMethodBalances,
       totalCashInflow: metrics.totalCashInflow,
       totalCashOutflow: metrics.totalCashOutflow,
       estimatedNetCashFlow: metrics.estimatedNetCashFlow,

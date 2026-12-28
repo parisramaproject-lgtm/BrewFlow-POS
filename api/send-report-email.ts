@@ -27,6 +27,24 @@ export interface ReportPettyCashCategoryItem {
   sharePercent: number;
 }
 
+export interface ReportCashMethodBalance {
+  label: string;
+  openingBalance: number;
+  periodInflow: number;
+  periodOutflow: number;
+  periodNetFlow: number;
+  cumulativeInflow: number;
+  cumulativeOutflow: number;
+  endingBalance: number;
+}
+
+const REPORT_EXPENSE_PAYMENT_METHOD_LABELS = [
+  'QRIS',
+  'Tunai',
+  'Transfer Bank',
+  'Kartu Debit',
+] as const;
+
 export interface NormalizedReportEmailData {
   yearMonth: string;
   monthLabel: string;
@@ -60,6 +78,19 @@ export interface NormalizedReportEmailData {
   totalOperatingExpensesAll: number;
   operatingNetProfit: number;
   netProfitMarginPercent: number;
+  employeeSalaryExpense: number;
+  otherOperatingExpenses: number;
+  cafeGrossProfit: number;
+  cafeOperatingExpenses: number;
+  cafeProfit: number;
+  expenseByPaymentMethod: Record<string, number>;
+  expenseByPaymentMethodTotal: number;
+  outstandingPayableTotal: number;
+  outstandingPayableCount: number;
+  cashMethodBalances: {
+    qris: ReportCashMethodBalance;
+    cash: ReportCashMethodBalance;
+  };
   totalCashInflow: number;
   totalCashOutflow: number;
   estimatedNetCashFlow: number;
@@ -119,6 +150,28 @@ function formatFallbackMonthLabel(yearMonth: string): string {
  * Validasi + normalisasi payload dari frontend. Menolak bulan yang formatnya
  * salah, membatasi panjang string, dan mengubah semua angka menjadi finite.
  */
+function hasProvidedNumber(value: unknown): boolean {
+  return value !== undefined && value !== null;
+}
+
+function parseCashMethodBalanceRow(
+  raw: unknown,
+  fallbackLabel: 'QRIS' | 'Tunai'
+): ReportCashMethodBalance {
+  const row =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    label: cleanText(row.label, 20, fallbackLabel) || fallbackLabel,
+    openingBalance: roundRupiah(row.openingBalance),
+    periodInflow: roundRupiah(row.periodInflow),
+    periodOutflow: roundRupiah(row.periodOutflow),
+    periodNetFlow: roundRupiah(row.periodNetFlow),
+    cumulativeInflow: roundRupiah(row.cumulativeInflow),
+    cumulativeOutflow: roundRupiah(row.cumulativeOutflow),
+    endingBalance: roundRupiah(row.endingBalance),
+  };
+}
+
 export function parseOwnerReportEmailPayload(
   raw: unknown
 ): NormalizedReportEmailData | null {
@@ -156,6 +209,48 @@ export function parseOwnerReportEmailPayload(
       sharePercent: roundPercent(item.sharePercent),
     }));
 
+  const grossProfit = roundRupiah(metrics.grossProfit);
+  const totalOperatingExpensesAll = roundRupiah(metrics.totalOperatingExpensesAll);
+  const operationalExpenseNet = roundRupiah(metrics.operationalExpenseNet);
+  const operatingNetProfit = roundRupiah(metrics.operatingNetProfit);
+  const employeeSalaryExpense = roundRupiah(metrics.employeeSalaryExpense);
+  const otherOperatingExpenses = hasProvidedNumber(metrics.otherOperatingExpenses)
+    ? roundRupiah(metrics.otherOperatingExpenses)
+    : operationalExpenseNet;
+  const cafeGrossProfit = hasProvidedNumber(metrics.cafeGrossProfit)
+    ? roundRupiah(metrics.cafeGrossProfit)
+    : grossProfit;
+  const cafeOperatingExpenses = hasProvidedNumber(metrics.cafeOperatingExpenses)
+    ? roundRupiah(metrics.cafeOperatingExpenses)
+    : totalOperatingExpensesAll;
+  const cafeProfit = hasProvidedNumber(metrics.cafeProfit)
+    ? roundRupiah(metrics.cafeProfit)
+    : operatingNetProfit;
+
+  const expenseMethodRaw =
+    metrics.expenseByPaymentMethod && typeof metrics.expenseByPaymentMethod === 'object'
+      ? (metrics.expenseByPaymentMethod as Record<string, unknown>)
+      : {};
+  const expenseByPaymentMethod: Record<string, number> = {};
+  for (const label of REPORT_EXPENSE_PAYMENT_METHOD_LABELS) {
+    expenseByPaymentMethod[label] = roundRupiah(expenseMethodRaw[label]);
+  }
+  const expenseByPaymentMethodTotal = hasProvidedNumber(metrics.expenseByPaymentMethodTotal)
+    ? roundRupiah(metrics.expenseByPaymentMethodTotal)
+    : REPORT_EXPENSE_PAYMENT_METHOD_LABELS.reduce(
+        (sum, label) => sum + expenseByPaymentMethod[label],
+        0
+      );
+
+  const cashBalancesRaw =
+    metrics.cashMethodBalances && typeof metrics.cashMethodBalances === 'object'
+      ? (metrics.cashMethodBalances as Record<string, unknown>)
+      : {};
+  const cashMethodBalances = {
+    qris: parseCashMethodBalanceRow(cashBalancesRaw.qris, 'QRIS'),
+    cash: parseCashMethodBalanceRow(cashBalancesRaw.cash, 'Tunai'),
+  };
+
   return {
     yearMonth,
     monthLabel: cleanText(root.monthLabel, 60, formatFallbackMonthLabel(yearMonth)),
@@ -174,9 +269,9 @@ export function parseOwnerReportEmailPayload(
     totalOperatingRevenue: roundRupiah(metrics.totalOperatingRevenue),
     soldHppCost: roundRupiah(metrics.soldHppCost),
     foodCostPercent: roundPercent(metrics.foodCostPercent),
-    grossProfit: roundRupiah(metrics.grossProfit),
+    grossProfit,
     grossMarginPercent: roundPercent(metrics.grossMarginPercent),
-    operationalExpenseNet: roundRupiah(metrics.operationalExpenseNet),
+    operationalExpenseNet,
     pettyCashExpenseTotal: roundRupiah(metrics.pettyCashExpenseTotal),
     pettyCashExpenseCount: Math.max(0, Math.round(toFiniteNumber(metrics.pettyCashExpenseCount))),
     pettyCashOpeningBalance: roundRupiah(metrics.pettyCashOpeningBalance),
@@ -186,9 +281,22 @@ export function parseOwnerReportEmailPayload(
     pettyCashUsagePercent: roundPercent(metrics.pettyCashUsagePercent),
     employeeAllowanceHppCost: roundRupiah(metrics.employeeAllowanceHppCost),
     employeeAllowanceCount: Math.max(0, Math.round(toFiniteNumber(metrics.employeeAllowanceCount))),
-    totalOperatingExpensesAll: roundRupiah(metrics.totalOperatingExpensesAll),
-    operatingNetProfit: roundRupiah(metrics.operatingNetProfit),
+    totalOperatingExpensesAll,
+    operatingNetProfit,
     netProfitMarginPercent: roundPercent(metrics.netProfitMarginPercent),
+    employeeSalaryExpense,
+    otherOperatingExpenses,
+    cafeGrossProfit,
+    cafeOperatingExpenses,
+    cafeProfit,
+    expenseByPaymentMethod,
+    expenseByPaymentMethodTotal,
+    outstandingPayableTotal: roundRupiah(metrics.outstandingPayableTotal),
+    outstandingPayableCount: Math.max(
+      0,
+      Math.round(toFiniteNumber(metrics.outstandingPayableCount))
+    ),
+    cashMethodBalances,
     totalCashInflow: roundRupiah(metrics.totalCashInflow),
     totalCashOutflow: roundRupiah(metrics.totalCashOutflow),
     estimatedNetCashFlow: roundRupiah(metrics.estimatedNetCashFlow),
@@ -254,10 +362,11 @@ export function buildReportEmailContent(
       `-${formatReportRupiah(data.soldHppCost)}`,
     ],
     [
-      `Laba Kotor (${formatReportPercent(data.grossMarginPercent)})`,
-      formatReportRupiah(data.grossProfit),
+      `Laba Kotor Kafe (${formatReportPercent(data.grossMarginPercent)})`,
+      formatReportRupiah(data.cafeGrossProfit),
     ],
-    ['Beban Operasional Lainnya', `-${formatReportRupiah(data.operationalExpenseNet)}`],
+    ['Beban Gaji Karyawan', `-${formatReportRupiah(data.employeeSalaryExpense)}`],
+    ['Beban Operasional Lainnya', `-${formatReportRupiah(data.otherOperatingExpenses)}`],
     [
       `Petty Cash (${data.pettyCashExpenseCount} trx)`,
       `-${formatReportRupiah(data.pettyCashExpenseTotal)}`,
@@ -266,10 +375,10 @@ export function buildReportEmailContent(
       `Jatah Karyawan (${data.employeeAllowanceCount} klaim)`,
       `-${formatReportRupiah(data.employeeAllowanceHppCost)}`,
     ],
-    ['Total Beban Operasional', `-${formatReportRupiah(data.totalOperatingExpensesAll)}`],
+    ['Total Beban Operasional Kafe', `-${formatReportRupiah(data.cafeOperatingExpenses)}`],
     [
-      `LABA BERSIH STORE (Margin ${formatReportPercent(data.netProfitMarginPercent)})`,
-      formatReportRupiah(data.operatingNetProfit),
+      `KEUNTUNGAN KAFE (Margin ${formatReportPercent(data.netProfitMarginPercent)})`,
+      formatReportRupiah(data.cafeProfit),
     ],
   ];
 
@@ -281,8 +390,9 @@ export function buildReportEmailContent(
     `- Order selesai: ${data.completedOrderCount} (dibatalkan: ${data.cancelledOrderCount})`,
     `- Total Pendapatan Operasional: ${formatReportRupiah(data.totalOperatingRevenue)}`,
     `- HPP Penjualan: ${formatReportRupiah(data.soldHppCost)} (${formatReportPercent(data.foodCostPercent)})`,
-    `- Laba Kotor: ${formatReportRupiah(data.grossProfit)} (margin ${formatReportPercent(data.grossMarginPercent)})`,
-    `- Total Beban Operasional & Petty Cash: ${formatReportRupiah(data.totalOperatingExpensesAll)}`,
+    `- Laba Kotor Kafe: ${formatReportRupiah(data.cafeGrossProfit)} (margin ${formatReportPercent(data.grossMarginPercent)})`,
+    `- Total Beban Operasional Kafe (Non-HPP): ${formatReportRupiah(data.cafeOperatingExpenses)}`,
+    `- Keuntungan Kafe: ${formatReportRupiah(data.cafeProfit)} (margin ${formatReportPercent(data.netProfitMarginPercent)})`,
     `- Laba Bersih Store: ${formatReportRupiah(data.operatingNetProfit)} (margin ${formatReportPercent(data.netProfitMarginPercent)})`,
     `- Arus Kas Bersih Bulanan: ${formatReportRupiah(data.estimatedNetCashFlow)}`,
     '',
@@ -319,6 +429,26 @@ export function buildReportEmailContent(
               .join('; '),
         ]
       : []),
+    '',
+    'PENGELUARAN KAFE PER METODE BAYAR (SUDAH DIBAYAR):',
+    ...REPORT_EXPENSE_PAYMENT_METHOD_LABELS.map((label) => {
+      const amount = data.expenseByPaymentMethod[label] ?? 0;
+      const pct =
+        data.expenseByPaymentMethodTotal > 0
+          ? Math.round((amount / data.expenseByPaymentMethodTotal) * 1000) / 10
+          : 0;
+      return `- ${label}: ${formatReportRupiah(amount)} (${formatReportPercent(pct)})`;
+    }),
+    `- Total Sudah Dibayar: ${formatReportRupiah(data.expenseByPaymentMethodTotal)}`,
+    '',
+    'TUNGGAKAN BELUM DIBAYAR:',
+    `- Tunggakan s/d Akhir Periode: ${formatReportRupiah(data.outstandingPayableTotal)} (${data.outstandingPayableCount} invoice, termasuk bulan sebelumnya)`,
+    '- Tunggakan tidak dijumlahkan ke total sudah dibayar per metode.',
+    '',
+    'SALDO AKHIR QRIS & TUNAI:',
+    ...([data.cashMethodBalances.qris, data.cashMethodBalances.cash] as const).flatMap((row) => [
+      `- ${row.label}: Saldo Awal ${formatReportRupiah(row.openingBalance)} + Masuk ${formatReportRupiah(row.periodInflow)} - Keluar ${formatReportRupiah(row.periodOutflow)} = SALDO AKHIR ${formatReportRupiah(row.endingBalance)}`,
+    ]),
     '',
     `Dikirim oleh: ${data.senderName} melalui BrewFlow POS pada ${generatedAtLabel} WIB.`,
     'Detail lengkap (Excel/CSV) dapat diunduh dari menu Laporan Bulanan Store di aplikasi.',
@@ -389,12 +519,12 @@ export function buildReportEmailContent(
             <div style="font-size:15px;font-weight:700;margin-top:2px;">${escapeHtml(formatReportRupiah(data.totalOperatingRevenue))}</div>
           </div>
           <div style="flex:1 1 180px;background:#E6F5EE;border-radius:10px;padding:10px 12px;">
-            <div style="font-size:11px;color:#065F46;">Laba Kotor (${escapeHtml(formatReportPercent(data.grossMarginPercent))})</div>
-            <div style="font-size:15px;font-weight:700;margin-top:2px;color:#0E7A45;">${escapeHtml(formatReportRupiah(data.grossProfit))}</div>
+            <div style="font-size:11px;color:#065F46;">Laba Kotor Kafe (${escapeHtml(formatReportPercent(data.grossMarginPercent))})</div>
+            <div style="font-size:15px;font-weight:700;margin-top:2px;color:#0E7A45;">${escapeHtml(formatReportRupiah(data.cafeGrossProfit))}</div>
           </div>
-          <div style="flex:1 1 180px;background:${data.operatingNetProfit >= 0 ? '#E6F5EE' : '#FEF2F2'};border-radius:10px;padding:10px 12px;">
-            <div style="font-size:11px;color:${data.operatingNetProfit >= 0 ? '#065F46' : '#991B1B'};">Laba Bersih (${escapeHtml(formatReportPercent(data.netProfitMarginPercent))})</div>
-            <div style="font-size:15px;font-weight:700;margin-top:2px;color:${data.operatingNetProfit >= 0 ? '#109A58' : '#DC2626'};">${escapeHtml(formatReportRupiah(data.operatingNetProfit))}</div>
+          <div style="flex:1 1 180px;background:${data.cafeProfit >= 0 ? '#E6F5EE' : '#FEF2F2'};border-radius:10px;padding:10px 12px;">
+            <div style="font-size:11px;color:${data.cafeProfit >= 0 ? '#065F46' : '#991B1B'};">Keuntungan Kafe (${escapeHtml(formatReportPercent(data.netProfitMarginPercent))})</div>
+            <div style="font-size:15px;font-weight:700;margin-top:2px;color:${data.cafeProfit >= 0 ? '#109A58' : '#DC2626'};">${escapeHtml(formatReportRupiah(data.cafeProfit))}</div>
           </div>
         </div>
 
@@ -431,6 +561,50 @@ export function buildReportEmailContent(
             Total Belanja <strong>${escapeHtml(formatReportRupiah(data.totalPurchaseNet))}</strong> ·
             Belum Dibayar <strong>${escapeHtml(formatReportRupiah(data.unpaidExpenseTotal))}</strong> (${data.unpaidExpenseCount}x)
           </p>
+        </div>
+
+        <div style="margin-top:14px;padding:12px 14px;border:1px solid #E5E7EB;background:#F9FAFB;border-radius:10px;">
+          <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#1A2E26;">Pengeluaran Kafe per Metode Bayar (Sudah Dibayar)</p>
+          <p style="margin:0;font-size:12px;color:#4B5563;line-height:1.7;">
+            ${REPORT_EXPENSE_PAYMENT_METHOD_LABELS.map((label) => {
+              const amount = data.expenseByPaymentMethod[label] ?? 0;
+              const pct =
+                data.expenseByPaymentMethodTotal > 0
+                  ? Math.round((amount / data.expenseByPaymentMethodTotal) * 1000) / 10
+                  : 0;
+              return `<strong>${escapeHtml(label)}</strong> ${escapeHtml(formatReportRupiah(amount))} (${escapeHtml(formatReportPercent(pct))})`;
+            }).join(' · ')}<br/>
+            Total Sudah Dibayar <strong>${escapeHtml(formatReportRupiah(data.expenseByPaymentMethodTotal))}</strong> ·
+            Tunggakan Belum Dibayar <strong>${escapeHtml(formatReportRupiah(data.outstandingPayableTotal))}</strong> (${data.outstandingPayableCount} invoice s/d akhir periode, termasuk bulan sebelumnya)
+          </p>
+        </div>
+
+        <div style="margin-top:14px;padding:12px 14px;border:1px solid #E5E7EB;background:#F9FAFB;border-radius:10px;">
+          <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#1A2E26;">Saldo Akhir QRIS &amp; Tunai</p>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead>
+              <tr style="color:#6B7280;font-size:11px;">
+                <th style="padding:4px 8px 4px 0;text-align:left;">Metode</th>
+                <th style="padding:4px 8px;text-align:right;">Saldo Awal</th>
+                <th style="padding:4px 8px;text-align:right;">Masuk</th>
+                <th style="padding:4px 8px;text-align:right;">Keluar</th>
+                <th style="padding:4px 0 4px 8px;text-align:right;">Saldo Akhir</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${[data.cashMethodBalances.qris, data.cashMethodBalances.cash]
+                .map(
+                  (row) => `<tr>
+                    <td style="padding:4px 8px 4px 0;font-weight:600;color:#1A2E26;">${escapeHtml(row.label)}</td>
+                    <td style="padding:4px 8px;text-align:right;color:#4B5563;">${escapeHtml(formatReportRupiah(row.openingBalance))}</td>
+                    <td style="padding:4px 8px;text-align:right;color:#109A58;">+${escapeHtml(formatReportRupiah(row.periodInflow))}</td>
+                    <td style="padding:4px 8px;text-align:right;color:#DC2626;">-${escapeHtml(formatReportRupiah(row.periodOutflow))}</td>
+                    <td style="padding:4px 0 4px 8px;text-align:right;font-weight:700;color:${row.endingBalance < 0 ? '#DC2626' : '#109A58'};">${escapeHtml(formatReportRupiah(row.endingBalance))}</td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
         </div>
 
         <div style="margin-top:14px;padding:12px 14px;border:1px solid #E5E7EB;background:#F9FAFB;border-radius:10px;">

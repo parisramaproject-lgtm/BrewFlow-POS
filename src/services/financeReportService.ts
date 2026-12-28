@@ -90,9 +90,14 @@ function localDateBounds(startDate: string, endDate: string): { startIso: string
  * Ambil order + item, purchase + item, pemasukan manual, dan petty cash untuk
  * rentang tanggal tertentu langsung dari Supabase.
  *
- * `purchases` diambil dari dua sisi:
- * - `purchase_date` di dalam periode (untuk beban akrual Laba Rugi), dan
- * - `paid_at` di dalam periode (untuk kas keluar, termasuk tempo bulan lalu).
+ * Selain transaksi di dalam periode, data historis sampai akhir periode ikut
+ * diambil agar laporan bisa menghitung:
+ * - saldo akhir kumulatif QRIS & Tunai (pemasukan - pengeluaran historis),
+ * - tunggakan invoice belum lunas dari bulan sebelumnya, dan
+ * - arus kas keluar dari tempo bulan lalu yang dibayar pada periode ini.
+ *
+ * `purchases`: semua nota dengan `purchase_date <= akhir periode` + nota yang
+ * `paid_at`-nya di dalam periode (untuk tempo bulan lalu yang diselesaikan).
  */
 export async function fetchFinanceReportRange(params: {
   startDate: string;
@@ -121,6 +126,39 @@ export async function fetchFinanceReportRange(params: {
       return { data: null, error: `Gagal memuat pesanan: ${ordersRes.error}` };
     }
 
+    // Order sebelum periode (tanpa item) hanya untuk menghitung saldo kumulatif
+    // QRIS/Tunai dan referensi order batal. Kegagalan query ini tidak menggagalkan
+    // laporan; saldo kumulatif dihitung dari data yang tersedia.
+    const priorOrdersRes = await fetchAllPages<Record<string, unknown>>(() =>
+      client
+        .from('orders')
+        .select('id,order_number,status,notes,payment_method,total_amount,created_at')
+        .lt('created_at', startIso)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+    );
+    const priorOrders: OrderRecord[] = priorOrdersRes.error
+      ? []
+      : priorOrdersRes.rows.map((row) => ({
+          id: String(row.id),
+          order_number: String(row.order_number || ''),
+          cashier_id: '',
+          cashier_name: '',
+          customer_id: null,
+          customer_name: null,
+          order_type: 'dine_in',
+          table_number: '',
+          subtotal: 0,
+          discount_amount: 0,
+          tax_amount: 0,
+          total_amount: Number(row.total_amount) || 0,
+          payment_method: (row.payment_method as OrderRecord['payment_method']) || 'cash',
+          status: (row.status as OrderRecord['status']) || 'completed',
+          notes: row.notes ? String(row.notes) : '',
+          items: [],
+          created_at: String(row.created_at || ''),
+        }));
+
     const orderIds = ordersRes.rows.map((row) => String(row.id));
     const orderItemsByOrder = new Map<string, OrderItemRecord[]>();
     for (const ids of chunk(orderIds, 100)) {
@@ -148,11 +186,13 @@ export async function fetchFinanceReportRange(params: {
       }
     }
 
+    // Semua pembelian sampai akhir periode (termasuk bulan-bulan sebelumnya)
+    // dibutuhkan untuk saldo kumulatif QRIS/Tunai, tunggakan invoice lama,
+    // valuasi aset/stok all-time, dan pencocokan pembelian petty cash.
     const byPurchaseDate = await fetchAllPages<Record<string, unknown>>(() =>
       client
         .from('purchases')
         .select('*')
-        .gte('purchase_date', startIso)
         .lte('purchase_date', endIso)
         .order('purchase_date', { ascending: true })
         .order('id', { ascending: true })
@@ -210,11 +250,13 @@ export async function fetchFinanceReportRange(params: {
 
     // Tabel pemasukan manual & petty cash boleh belum ada (mis. sebelum script
     // SQL dijalankan). Laporan tetap tampil dengan data lain.
+    // Pemasukan manual diambil sampai akhir periode agar saldo kumulatif QRIS &
+    // Tunai mencakup pemasukan sebelum periode; metrik bulanan tetap memfilter
+    // ulang berdasarkan rentang tanggal laporan.
     const incomesRes = await fetchAllPages<Record<string, unknown>>(() =>
       client
         .from('finance_incomes')
         .select('*')
-        .gte('income_date', startIso)
         .lte('income_date', endIso)
         .order('income_date', { ascending: true })
         .order('id', { ascending: true })
@@ -287,9 +329,12 @@ export async function fetchFinanceReportRange(params: {
 
     return {
       data: {
-        orders: ordersRes.rows.map((row) =>
-          mapOrderRow(row, orderItemsByOrder.get(String(row.id)) ?? [])
-        ),
+        orders: [
+          ...priorOrders,
+          ...ordersRes.rows.map((row) =>
+            mapOrderRow(row, orderItemsByOrder.get(String(row.id)) ?? [])
+          ),
+        ],
         purchases: purchaseRows.map((row) =>
           hydratePurchaseRowFromDb(
             row,

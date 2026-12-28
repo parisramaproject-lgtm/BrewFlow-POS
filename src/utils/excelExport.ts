@@ -34,16 +34,24 @@ import {
 import { summarizeMonthlyEmployeeAllowances } from './employeeAllowance';
 import {
   buildPettyCashReferenceSet,
+  calculateCashMethodEndingBalances,
   calculateFinanceDashboardMetrics,
   calculateFinanceGroundedValuation,
+  calculateOutstandingPayablesAsOfEnd,
   computeSafeInventoryItemValuation,
+  EXPENSE_PAYMENT_METHOD_ORDER,
   getFinanceIncomeCategory,
   getFinanceIncomeCategoryLabel,
   isOrderCancelled,
   isOrderRevenueEligible,
   isPettyCashLinkedPurchaseRecord,
   normalizeOrderStatus,
+  resolveFinancePeriodBounds,
+  summarizeExpensesByPaymentMethod,
   summarizePosLinkedAllowanceHpp,
+  type CashMethodEndingBalances,
+  type ExpenseMethodLabel,
+  type FinancePeriodFilter,
 } from './financeAnalytics';
 import {
   calculateMonthlyPettyCashSummary,
@@ -811,10 +819,11 @@ export function buildFinanceExcelData(params: {
   const pettyCashRefSet = buildPettyCashReferenceSet(pettyCashTransactions);
   // Pembelian hasil konfirmasi petty cash tidak dimasukkan ke rekap pembelian
   // (dihitung lewat ringkasan petty cash agar tidak dobel).
-  const rangePurchases = purchases.filter(
-    (p) =>
-      isIsoDateInRange(p.purchase_date, startDate, endDate) &&
-      !isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)
+  const nonPettyPurchases = purchases.filter(
+    (p) => !isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)
+  );
+  const rangePurchases = nonPettyPurchases.filter((p) =>
+    isIsoDateInRange(p.purchase_date, startDate, endDate)
   );
   // Metrik keuangan TIDAK boleh terpengaruh filter kategori tampilan riwayat.
   const filteredPurchases = rangePurchases.filter(
@@ -824,15 +833,22 @@ export function buildFinanceExcelData(params: {
     isIsoDateInRange(a.consumed_at, startDate, endDate)
   );
 
+  // Data penuh (bukan hanya rentang) diberikan agar metrik bisa memfilter sendiri
+  // periode sekaligus menghitung saldo kumulatif QRIS/Tunai dan tunggakan invoice
+  // bulan sebelumnya.
   const metrics = calculateFinanceDashboardMetrics({
-    orders: rangeOrders,
-    purchases: rangePurchases,
-    financeIncomes: filteredIncomes,
+    orders,
+    purchases: nonPettyPurchases,
+    financeIncomes,
     inventory,
     menus,
-    employeeAllowances: filteredAllowances,
+    employeeAllowances,
     pettyCashTransactions,
-    periodFilter: { preset: 'all' },
+    periodFilter: {
+      preset: 'custom_range',
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+    },
   });
 
   const purchasingExport = buildPurchasingExcelData({
@@ -870,6 +886,96 @@ export function buildFinanceExcelData(params: {
     { Bagian: 'LABA RUGI', Keterangan: 'Laba Kotor Penjualan (Rp)', Nilai: metrics.grossSalesProfit },
     { Bagian: 'LABA RUGI', Keterangan: 'Beban HPP Jatah Makan/Minum Karyawan (Rp)', Nilai: metrics.employeeAllowanceHpp },
     { Bagian: 'LABA RUGI', Keterangan: 'LABA / RUGI OPERASIONAL BERSIH (Rp)', Nilai: metrics.operatingNetProfit },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'Pendapatan Operasional (Rp)',
+      Nilai: metrics.operatingRevenue,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'HPP Penjualan Terjual (Baris Terpisah) (Rp)',
+      Nilai: metrics.salesHppCost,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'Laba Kotor Kafe (Rp)',
+      Nilai: metrics.cafeGrossProfit,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'Beban Gaji Karyawan (Rp)',
+      Nilai: metrics.employeeSalaryExpense,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'Beban Operasional Lain (Rp)',
+      Nilai: metrics.otherOperatingExpenses,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'Pengeluaran Petty Cash (Rp)',
+      Nilai: metrics.pettyCashExpenseTotal,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'Beban HPP Jatah Makan/Minum Karyawan (Non-Penjualan) (Rp)',
+      Nilai: metrics.employeeAllowanceHpp,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'TOTAL BEBAN OPERASIONAL KAFE (Rp)',
+      Nilai: metrics.cafeOperatingExpenses,
+    },
+    {
+      Bagian: 'KEUNTUNGAN KAFE',
+      Keterangan: 'KEUNTUNGAN KAFE (Laba Kotor - Beban Operasional Kafe) (Rp)',
+      Nilai: metrics.cafeProfit,
+    },
+    ...EXPENSE_PAYMENT_METHOD_ORDER.map((label) => ({
+      Bagian: 'PENGELUARAN PER METODE BAYAR',
+      Keterangan: `${label} (Rp)`,
+      Nilai: metrics.expenseByPaymentMethod[label] ?? 0,
+    })),
+    {
+      Bagian: 'PENGELUARAN PER METODE BAYAR',
+      Keterangan: 'TOTAL SUDAH DIBAYAR (Rp)',
+      Nilai: metrics.expenseByPaymentMethodTotal,
+    },
+    {
+      Bagian: 'TUNGGAKAN',
+      Keterangan: 'Tunggakan Belum Dibayar s/d Akhir Periode (termasuk bulan sebelumnya) (Rp)',
+      Nilai: metrics.outstandingPayableTotal,
+    },
+    {
+      Bagian: 'TUNGGAKAN',
+      Keterangan: 'Jumlah Invoice Belum Lunas',
+      Nilai: metrics.outstandingPayableCount,
+    },
+    ...(['qris', 'cash'] as const).flatMap((key) => {
+      const row = metrics.cashMethodBalances[key];
+      return [
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - Saldo Awal Periode (Rp)`,
+          Nilai: row.openingBalance,
+        },
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - Kas Masuk Periode (Rp)`,
+          Nilai: row.periodInflow,
+        },
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - Kas Keluar Periode (Rp)`,
+          Nilai: row.periodOutflow,
+        },
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - SALDO AKHIR (Rp)`,
+          Nilai: row.endingBalance,
+        },
+      ];
+    }),
     { Bagian: 'ARUS KAS', Keterangan: 'ARUS KAS BERSIH (KAS MASUK - KAS KELUAR) (Rp)', Nilai: metrics.netCashFlow },
     { Bagian: 'ASET & STOK', Keterangan: 'Total Nilai Asset & Peralatan (Rp)', Nilai: metrics.totalAssetValue },
     { Bagian: 'ASET & STOK', Keterangan: 'Total Nilai Stok Bahan Baku (Rp)', Nilai: metrics.totalRawMaterialValue },
@@ -1074,6 +1180,20 @@ export interface MonthlyOwnerReportMetrics {
   totalOperatingExpensesAll: number; // operationalExpenseNet + pettyCashExpenseTotal + employeeAllowanceHppCost
   operatingNetProfit: number; // totalOperatingRevenue - soldHppCost - totalOperatingExpensesAll
   netProfitMarginPercent: number; // operatingNetProfit / totalOperatingRevenue * 100
+  // Keuntungan Kafe (HPP Penjualan tetap baris terpisah, bukan bagian beban operasional)
+  employeeSalaryExpense: number; // transaksi kategori gaji_karyawan
+  otherOperatingExpenses: number; // operationalExpenseNet - employeeSalaryExpense
+  cafeGrossProfit: number; // totalOperatingRevenue - soldHppCost
+  cafeOperatingExpenses: number; // employeeSalaryExpense + otherOperatingExpenses + pettyCash + jatah karyawan
+  cafeProfit: number; // cafeGrossProfit - cafeOperatingExpenses
+  // Pengeluaran per Metode Bayar (hanya transaksi sudah dibayar; total = totalCashOutflow)
+  expenseByPaymentMethod: Record<ExpenseMethodLabel, number>;
+  expenseByPaymentMethodTotal: number;
+  // Tunggakan: seluruh invoice belum lunas sampai akhir periode (termasuk bulan sebelumnya)
+  outstandingPayableTotal: number;
+  outstandingPayableCount: number;
+  // Saldo akhir kumulatif QRIS & Tunai sampai akhir periode
+  cashMethodBalances: CashMethodEndingBalances;
   // Arus Kas
   totalCashOutflow: number; // pembelian yang sudah dibayar + pettyCashExpenseTotal
   estimatedNetCashFlow: number; // totalCashInflow - totalCashOutflow
@@ -1256,6 +1376,7 @@ export function buildMonthlyOwnerReportData(params: {
   let assetPurchaseNet = 0;
   let stockPurchaseNet = 0;
   let operationalExpenseNet = 0;
+  let employeeSalaryExpense = 0;
   let totalMarketplaceDiscounts = 0;
   let totalShippingAndFees = 0;
   const inboundByItem = new Map<string, number>();
@@ -1281,6 +1402,9 @@ export function buildMonthlyOwnerReportData(params: {
       stockPurchaseNet += cost;
     } else {
       operationalExpenseNet += cost;
+      if (catDef.id === 'gaji_karyawan') {
+        employeeSalaryExpense += cost;
+      }
     }
 
     const prevCat = expenseCatMap.get(catDef.id);
@@ -1422,6 +1546,48 @@ export function buildMonthlyOwnerReportData(params: {
   const totalCashOutflow = totalPaidPurchaseNet + pettyCashSummary.totalExpense;
   const estimatedNetCashFlow = Math.round(totalCashInflow - totalCashOutflow);
 
+  // Keuntungan Kafe: HPP Penjualan tetap baris terpisah, bukan bagian beban operasional.
+  const otherOperatingExpenses = Math.max(0, operationalExpenseNet - employeeSalaryExpense);
+  const cafeGrossProfit = Math.round(totalOperatingRevenue - soldHppCost);
+  const cafeOperatingExpenses =
+    employeeSalaryExpense +
+    otherOperatingExpenses +
+    pettyCashSummary.totalExpense +
+    allowanceSummary.totalHppCost;
+  const cafeProfit = cafeGrossProfit - cafeOperatingExpenses;
+
+  // Pengeluaran per metode bayar untuk bulan terpilih: seluruh pembelian yang
+  // sudah dibayar pada bulan tersebut (termasuk tempo bulan lalu yang lunas) +
+  // petty cash non-ditolak (masuk Tunai). Total = totalCashOutflow.
+  const monthPeriodFilter: FinancePeriodFilter = {
+    preset: 'custom_range',
+    startDate,
+    endDate,
+  };
+  const expenseByPaymentMethod = summarizeExpensesByPaymentMethod({
+    purchases,
+    pettyCashTransactions,
+    filter: monthPeriodFilter,
+  });
+  const expenseByPaymentMethodTotal = EXPENSE_PAYMENT_METHOD_ORDER.reduce(
+    (sum, label) => sum + (expenseByPaymentMethod[label] ?? 0),
+    0
+  );
+
+  // Tunggakan lintas bulan: semua invoice belum lunas sampai akhir bulan laporan.
+  const periodEnd = new Date(`${endDate}T23:59:59.999`);
+  const outstandingPayables = calculateOutstandingPayablesAsOfEnd({
+    purchases,
+    pettyCashTransactions,
+    end: Number.isNaN(periodEnd.getTime()) ? null : periodEnd,
+  });
+
+  // Saldo akhir kumulatif QRIS & Tunai sampai akhir bulan laporan.
+  const cashMethodBalances = calculateCashMethodEndingBalances(
+    { orders, purchases, financeIncomes, pettyCashTransactions },
+    monthPeriodFilter
+  );
+
   // Stock & Opname in month
   const monthOpname = opnameLogs.filter((log) =>
     isIsoDateInRange(log.completed_at, startDate, endDate)
@@ -1523,6 +1689,16 @@ export function buildMonthlyOwnerReportData(params: {
     totalOperatingExpensesAll,
     operatingNetProfit,
     netProfitMarginPercent,
+    employeeSalaryExpense,
+    otherOperatingExpenses,
+    cafeGrossProfit,
+    cafeOperatingExpenses,
+    cafeProfit,
+    expenseByPaymentMethod,
+    expenseByPaymentMethodTotal,
+    outstandingPayableTotal: outstandingPayables.total,
+    outstandingPayableCount: outstandingPayables.count,
+    cashMethodBalances,
     totalCashOutflow,
     estimatedNetCashFlow,
     totalInventoryItems: inventory.length,
@@ -1571,6 +1747,23 @@ export function buildMonthlyOwnerReportData(params: {
     { Bagian: 'LABA BERSIH STORE', Keterangan: 'Total Seluruh Beban Operasional (Ops + Petty Cash + Jatah HPP) (Rp)', Nilai: totalOperatingExpensesAll },
     { Bagian: 'LABA BERSIH STORE', Keterangan: 'LABA BERSIH OPERASIONAL STORE (NET PROFIT) (Rp)', Nilai: operatingNetProfit },
     { Bagian: 'LABA BERSIH STORE', Keterangan: 'MARGIN KEUNTUNGAN BERSIH STORE (NET MARGIN) (%)', Nilai: `${netProfitMarginPercent}%` },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'Pendapatan Operasional (Rp)', Nilai: totalOperatingRevenue },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'HPP Penjualan Terjual (Baris Terpisah) (Rp)', Nilai: soldHppCost },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'Laba Kotor Kafe (Rp)', Nilai: cafeGrossProfit },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'Beban Gaji Karyawan (Rp)', Nilai: employeeSalaryExpense },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'Beban Operasional Lain (Rp)', Nilai: otherOperatingExpenses },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'Pengeluaran Petty Cash (Rp)', Nilai: pettyCashSummary.totalExpense },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'Beban HPP Jatah Makan/Minum Karyawan (Non-Penjualan) (Rp)', Nilai: allowanceSummary.totalHppCost },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'TOTAL BEBAN OPERASIONAL KAFE (Rp)', Nilai: cafeOperatingExpenses },
+    { Bagian: 'KEUNTUNGAN KAFE', Keterangan: 'KEUNTUNGAN KAFE (Laba Kotor - Beban Operasional Kafe) (Rp)', Nilai: cafeProfit },
+    ...EXPENSE_PAYMENT_METHOD_ORDER.map((label) => ({
+      Bagian: 'PENGELUARAN PER METODE BAYAR',
+      Keterangan: `${label} (Rp)`,
+      Nilai: expenseByPaymentMethod[label] ?? 0,
+    })),
+    { Bagian: 'PENGELUARAN PER METODE BAYAR', Keterangan: 'TOTAL SUDAH DIBAYAR (Rp)', Nilai: expenseByPaymentMethodTotal },
+    { Bagian: 'TUNGGAKAN', Keterangan: 'Tunggakan Belum Dibayar s/d Akhir Periode (termasuk bulan sebelumnya) (Rp)', Nilai: outstandingPayables.total },
+    { Bagian: 'TUNGGAKAN', Keterangan: 'Jumlah Invoice Belum Lunas', Nilai: outstandingPayables.count },
     { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Jumlah Transaksi Pembelian & Pengeluaran', Nilai: monthPurchases.length },
     { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Bahan Baku (Rp)', Nilai: rawMaterialPurchaseNet },
     { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Kemasan & Perlengkapan (Rp)', Nilai: packagingPurchaseNet },
@@ -1591,6 +1784,31 @@ export function buildMonthlyOwnerReportData(params: {
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Total Valuasi Stok & Aset Saat Ini (Rp)', Nilai: totalStockValuation },
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Sesi Stock Opname Bulan Ini', Nilai: monthOpname.length },
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Nilai Selisih Stock Opname (Rp)', Nilai: opnameVarianceValue },
+    ...(['qris', 'cash'] as const).flatMap((key) => {
+      const row = cashMethodBalances[key];
+      return [
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - Saldo Awal Periode (Rp)`,
+          Nilai: row.openingBalance,
+        },
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - Kas Masuk Periode (Rp)`,
+          Nilai: row.periodInflow,
+        },
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - Kas Keluar Periode (Rp)`,
+          Nilai: row.periodOutflow,
+        },
+        {
+          Bagian: 'SALDO AKHIR QRIS & TUNAI',
+          Keterangan: `${row.label} - SALDO AKHIR (Rp)`,
+          Nilai: row.endingBalance,
+        },
+      ];
+    }),
   ];
 
   // Operational Expenses & Funding breakdown sheet
