@@ -429,3 +429,57 @@ test('mergePurchaseWithLocalMeta keeps Supabase-detached skip_inventory_sync lin
   assert.equal(merged.items[0].skip_inventory_sync, true);
 });
 
+test('settlement_payment_method debit dipulihkan dari notes BFMETA dan kolom database', () => {
+  const encoded = encodePurchaseNotesWithMeta({
+    notes: 'Tempo dilunasi via EDC',
+    payee_type: 'supplier',
+    payment_source: 'kas_cafe',
+    payment_term: 'tempo',
+    payment_status: 'paid',
+    paid_at: '2026-12-05T04:00:00.000Z',
+    paid_by_name: 'Owner',
+    settlement_payment_method: 'debit',
+  });
+
+  const decoded = decodePurchaseNotesWithMeta(encoded);
+  assert.equal(decoded.meta?.settlement_payment_method, 'debit');
+
+  const hydratedFromNotes = hydratePurchaseRowFromDb(
+    {
+      id: 'po-debit-1',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Supplier Kopi',
+      invoice_number: 'INV-DEBIT-1',
+      total_cost: 120000,
+      payment_method: 'transfer',
+      payment_term: 'tempo',
+      payment_status: 'paid',
+      paid_at: '2026-12-05T04:00:00.000Z',
+      notes: encoded,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-11-20T04:00:00.000Z',
+    },
+    []
+  );
+  assert.equal(hydratedFromNotes.settlement_payment_method, 'debit');
+
+  const hydratedFromColumn = hydratePurchaseRowFromDb(
+    {
+      id: 'po-debit-2',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Supplier Kopi',
+      invoice_number: 'INV-DEBIT-2',
+      total_cost: 90000,
+      payment_method: 'transfer',
+      payment_term: 'tempo',
+      payment_status: 'paid',
+      paid_at: '2026-12-06T04:00:00.000Z',
+      settlement_payment_method: 'debit',
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-11-21T04:00:00.000Z',
+    },
+    []
+  );
+  assert.equal(hydratedFromColumn.settlement_payment_method, 'debit');
+});
+

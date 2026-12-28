@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeSpreadsheetText } from './ooxmlWriter';
 import {
+  buildFinanceExcelData,
   buildInventoryExcelData,
   buildMenuHppExcelData,
   buildMonthlyOwnerReportData,
@@ -489,4 +490,208 @@ test('laporan bulanan dan Dashboard Keuangan menghasilkan HPP, laba, dan kas yan
   assert.equal(report.metrics.operatingNetProfit, 28000 + 300000 - 5000 - 45000);
   // Kas keluar = pembelian lunas 480.000 + petty 40.000; tempo belum lunas tidak dihitung.
   assert.equal(report.metrics.totalCashOutflow, 520000);
+
+  // Keuntungan Kafe, pengeluaran per metode bayar, tunggakan, dan saldo akhir harus sama
+  // dengan Dashboard Keuangan.
+  assert.equal(report.metrics.cafeGrossProfit, finance.cafeGrossProfit);
+  assert.equal(report.metrics.employeeSalaryExpense, finance.employeeSalaryExpense);
+  assert.equal(report.metrics.otherOperatingExpenses, finance.otherOperatingExpenses);
+  assert.equal(report.metrics.cafeOperatingExpenses, finance.cafeOperatingExpenses);
+  assert.equal(report.metrics.cafeProfit, finance.cafeProfit);
+  assert.equal(report.metrics.cafeProfit, report.metrics.operatingNetProfit);
+  assert.deepEqual(report.metrics.expenseByPaymentMethod, finance.expenseByPaymentMethod);
+  assert.equal(report.metrics.expenseByPaymentMethodTotal, finance.expenseByPaymentMethodTotal);
+  assert.equal(report.metrics.expenseByPaymentMethodTotal, report.metrics.totalCashOutflow);
+  assert.equal(report.metrics.outstandingPayableTotal, finance.outstandingPayableTotal);
+  assert.equal(report.metrics.outstandingPayableCount, finance.outstandingPayableCount);
+  assert.deepEqual(report.metrics.cashMethodBalances, finance.cashMethodBalances);
+
+  assert.equal(report.metrics.cafeGrossProfit, 28000 + 300000 - 5000);
+  assert.equal(report.metrics.cafeOperatingExpenses, 40000 + 5000);
+  assert.equal(report.metrics.cafeProfit, 278000);
+  assert.deepEqual(report.metrics.expenseByPaymentMethod, {
+    QRIS: 0,
+    Tunai: 40000,
+    'Transfer Bank': 480000,
+    'Kartu Debit': 0,
+  });
+  assert.equal(report.metrics.outstandingPayableTotal, 100000);
+  assert.equal(report.metrics.outstandingPayableCount, 1);
+  assert.equal(report.metrics.cashMethodBalances.qris.endingBalance, 0);
+  assert.equal(report.metrics.cashMethodBalances.cash.periodInflow, 30800);
+  assert.equal(report.metrics.cashMethodBalances.cash.periodOutflow, 40000);
+  assert.equal(report.metrics.cashMethodBalances.cash.endingBalance, -9200);
+});
+
+test('laporan bulanan memisahkan gaji karyawan dari operasional lain dan memuat tunggakan bulan sebelumnya', () => {
+  const novIso = new Date(2026, 10, 15, 10, 0, 0).toISOString();
+  const octIso = new Date(2026, 9, 20, 10, 0, 0).toISOString();
+  const basePurchase = INITIAL_PURCHASES[0];
+  const report = buildMonthlyOwnerReportData({
+    yearMonth: '2026-11',
+    orders: [],
+    menus: INITIAL_MENUS,
+    inventory: INITIAL_INVENTORY,
+    purchases: [
+      {
+        ...basePurchase,
+        id: 'po-salary',
+        invoice_number: 'INV-SALARY-NOV',
+        expense_category: 'gaji_karyawan',
+        total_cost: 500000,
+        payment_method: 'transfer',
+        payment_status: 'paid',
+        paid_at: novIso,
+        purchase_date: novIso,
+        items: [],
+      },
+      {
+        ...basePurchase,
+        id: 'po-other-opex',
+        invoice_number: 'INV-UTIL-NOV',
+        expense_category: 'listrik_air_internet',
+        total_cost: 100000,
+        payment_method: 'cash',
+        payment_status: 'paid',
+        paid_at: novIso,
+        purchase_date: novIso,
+        items: [],
+      },
+      {
+        ...basePurchase,
+        id: 'po-oct-unpaid',
+        invoice_number: 'INV-OCT-STILL-UNPAID',
+        expense_category: 'pembelian_bahan_baku',
+        total_cost: 75000,
+        payment_method: 'transfer',
+        payment_status: 'unpaid',
+        purchase_date: octIso,
+        items: [],
+      },
+    ],
+    pettyCashTransactions: [],
+    opnameLogs: [],
+    employeeAllowances: [],
+  });
+
+  assert.equal(report.metrics.employeeSalaryExpense, 500000);
+  assert.equal(report.metrics.otherOperatingExpenses, 100000);
+  assert.equal(report.metrics.cafeOperatingExpenses, 600000);
+  assert.equal(report.metrics.cafeProfit, -600000);
+  assert.equal(report.metrics.outstandingPayableTotal, 75000);
+  assert.equal(report.metrics.outstandingPayableCount, 1);
+  assert.deepEqual(report.metrics.expenseByPaymentMethod, {
+    QRIS: 0,
+    Tunai: 100000,
+    'Transfer Bank': 500000,
+    'Kartu Debit': 0,
+  });
+  assert.equal(report.metrics.expenseByPaymentMethodTotal, 600000);
+  assert.equal(report.metrics.expenseByPaymentMethodTotal, report.metrics.totalCashOutflow);
+
+  const summary = report.payload.sheets[0].rows;
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'KEUNTUNGAN KAFE' && String(r.Keterangan ?? '').includes('KEUNTUNGAN KAFE')
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) =>
+        r.Bagian === 'PENGELUARAN PER METODE BAYAR' &&
+        r.Keterangan === 'Transfer Bank (Rp)' &&
+        r.Nilai === 500000
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) =>
+        r.Bagian === 'PENGELUARAN PER METODE BAYAR' &&
+        r.Keterangan === 'TOTAL SUDAH DIBAYAR (Rp)' &&
+        r.Nilai === 600000
+    )
+  );
+  assert.ok(summary.some((r) => r.Bagian === 'TUNGGAKAN' && r.Nilai === 75000));
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'QRIS - SALDO AKHIR (Rp)'
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'Tunai - SALDO AKHIR (Rp)'
+    )
+  );
+});
+
+test('ekspor keuangan periodik memuat ringkasan keuntungan kafe, metode bayar, tunggakan, dan saldo akhir', () => {
+  const novIso = new Date(2026, 10, 15, 10, 0, 0).toISOString();
+  const octIso = new Date(2026, 9, 20, 10, 0, 0).toISOString();
+  const basePurchase = INITIAL_PURCHASES[0];
+  const data = buildFinanceExcelData({
+    orders: [],
+    menus: INITIAL_MENUS,
+    inventory: INITIAL_INVENTORY,
+    purchases: [
+      {
+        ...basePurchase,
+        id: 'po-export-oct-unpaid',
+        invoice_number: 'INV-EXP-OCT',
+        expense_category: 'pembelian_bahan_baku',
+        total_cost: 50000,
+        payment_method: 'transfer',
+        payment_status: 'unpaid',
+        purchase_date: octIso,
+        items: [],
+      },
+      {
+        ...basePurchase,
+        id: 'po-export-salary',
+        invoice_number: 'INV-EXP-SALARY',
+        expense_category: 'gaji_karyawan',
+        total_cost: 300000,
+        payment_method: 'transfer',
+        payment_status: 'paid',
+        paid_at: novIso,
+        purchase_date: novIso,
+        items: [],
+      },
+    ],
+    financeIncomes: [],
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+  });
+
+  const summary = data.sheets[0].rows;
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'KEUNTUNGAN KAFE' && String(r.Keterangan ?? '').includes('KEUNTUNGAN KAFE')
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) =>
+        r.Bagian === 'PENGELUARAN PER METODE BAYAR' &&
+        r.Keterangan === 'Transfer Bank (Rp)' &&
+        r.Nilai === 300000
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) =>
+        r.Bagian === 'TUNGGAKAN' &&
+        String(r.Keterangan ?? '').includes('termasuk bulan sebelumnya') &&
+        r.Nilai === 50000
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'QRIS - SALDO AKHIR (Rp)'
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'Tunai - SALDO AKHIR (Rp)'
+    )
+  );
 });

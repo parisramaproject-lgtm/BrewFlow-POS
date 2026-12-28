@@ -55,6 +55,44 @@ function buildMetrics(overrides: Partial<MonthlyOwnerReportMetrics> = {}): Month
     totalOperatingExpensesAll: 150000,
     operatingNetProfit: 550000,
     netProfitMarginPercent: 55,
+    employeeSalaryExpense: 60000,
+    otherOperatingExpenses: 40000,
+    cafeGrossProfit: 700000,
+    cafeOperatingExpenses: 150000,
+    cafeProfit: 550000,
+    expenseByPaymentMethod: {
+      QRIS: 0,
+      Tunai: 50000,
+      'Transfer Bank': 100000,
+      'Kartu Debit': 0,
+    },
+    expenseByPaymentMethodTotal: 150000,
+    outstandingPayableTotal: 0,
+    outstandingPayableCount: 0,
+    cashMethodBalances: {
+      qris: {
+        method: 'qris',
+        label: 'QRIS',
+        openingBalance: 0,
+        periodInflow: 0,
+        periodOutflow: 0,
+        periodNetFlow: 0,
+        cumulativeInflow: 0,
+        cumulativeOutflow: 0,
+        endingBalance: 0,
+      },
+      cash: {
+        method: 'cash',
+        label: 'Tunai',
+        openingBalance: 0,
+        periodInflow: 1000000,
+        periodOutflow: 150000,
+        periodNetFlow: 850000,
+        cumulativeInflow: 1000000,
+        cumulativeOutflow: 150000,
+        endingBalance: 850000,
+      },
+    },
     totalCashOutflow: 150000,
     estimatedNetCashFlow: 850000,
     totalInventoryItems: 10,
@@ -99,6 +137,16 @@ test('buildOwnerReportEmailPayload maps metrics and caps breakdown lists', () =>
   assert.equal(payload.senderName, 'Owner Satu');
   assert.equal(payload.metrics.totalOperatingRevenue, 1000000);
   assert.equal(payload.metrics.operatingNetProfit, 550000);
+  assert.equal(payload.metrics.employeeSalaryExpense, 60000);
+  assert.equal(payload.metrics.otherOperatingExpenses, 40000);
+  assert.equal(payload.metrics.cafeGrossProfit, 700000);
+  assert.equal(payload.metrics.cafeOperatingExpenses, 150000);
+  assert.equal(payload.metrics.cafeProfit, 550000);
+  assert.equal(payload.metrics.expenseByPaymentMethod.Tunai, 50000);
+  assert.equal(payload.metrics.expenseByPaymentMethod['Transfer Bank'], 100000);
+  assert.equal(payload.metrics.expenseByPaymentMethodTotal, 150000);
+  assert.equal(payload.metrics.cashMethodBalances.cash.endingBalance, 850000);
+  assert.equal(payload.metrics.cashMethodBalances.qris.endingBalance, 0);
   assert.equal(payload.metrics.operationalExpenseBreakdown.length, 12);
   assert.equal(payload.metrics.pettyCashCategoryBreakdown.length, 12);
   assert.deepEqual(payload.metrics.operationalExpenseBreakdown[0], {

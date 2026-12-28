@@ -22,6 +22,7 @@ import {
   getCsvFileName,
   getMonthDateBounds,
 } from '../../utils/excelExport';
+import { EXPENSE_PAYMENT_METHOD_ORDER } from '../../utils/financeAnalytics';
 import { formatPercent, formatRupiah } from '../../utils/format';
 import { canSendOwnerReportEmail } from '../../utils/rbac';
 import { fetchFinanceReportRange } from '../../services/financeReportService';
@@ -199,7 +200,8 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     }
   };
 
-  const isProfitable = metrics.operatingNetProfit >= 0;
+  const isProfitable = metrics.cafeProfit >= 0;
+  const cashBalanceRows = [metrics.cashMethodBalances.qris, metrics.cashMethodBalances.cash];
 
   return (
     <ModalPortal>
@@ -354,7 +356,7 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                       isProfitable ? 'text-[#065F46]' : 'text-[#991B1B]'
                     }`}
                   >
-                    Laba Bersih &amp; Margin Store
+                    Keuntungan Kafe &amp; Margin Store
                   </p>
                   {isProfitable ? (
                     <TrendingUp className="h-4 w-4 text-[#109A58]" />
@@ -364,11 +366,12 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                 </div>
                 <p
                   data-testid="monthly-report-net-profit"
+                  data-cafe-profit={metrics.cafeProfit}
                   className={`mt-1 text-lg font-bold tabular-nums ${
                     isProfitable ? 'text-[#109A58]' : 'text-[#DC2626]'
                   }`}
                 >
-                  {formatRupiah(metrics.operatingNetProfit)}
+                  {formatRupiah(metrics.cafeProfit)}
                 </p>
                 <p
                   data-testid="monthly-report-net-margin"
@@ -376,7 +379,8 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     isProfitable ? 'text-[#065F46]' : 'text-[#991B1B]'
                   }`}
                 >
-                  Margin Bersih Store: {formatPercent(metrics.netProfitMarginPercent)}
+                  Laba Kotor Kafe {formatRupiah(metrics.cafeGrossProfit)} · Margin{' '}
+                  {formatPercent(metrics.netProfitMarginPercent)}
                 </p>
               </div>
             </div>
@@ -459,20 +463,26 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                   </div>
                   <div className="flex justify-between rounded-lg bg-[#E6F5EE]/60 px-2.5 py-1.5 font-bold text-[#0E7A45]">
                     <dt>
-                      Laba Kotor Penjualan (Gross Margin {formatPercent(metrics.grossMarginPercent)})
+                      Laba Kotor Kafe (Gross Margin {formatPercent(metrics.grossMarginPercent)})
                     </dt>
-                    <dd className="tabular-nums">{formatRupiah(metrics.grossProfit)}</dd>
+                    <dd className="tabular-nums">{formatRupiah(metrics.cafeGrossProfit)}</dd>
                   </div>
                 </dl>
 
-                {/* Right P&L Column: Beban Operasional, Petty Cash & Laba Bersih */}
+                {/* Right P&L Column: Beban Operasional Kafe, Petty Cash & Keuntungan Kafe */}
                 <dl className="space-y-1.5 text-xs">
                   <div className="flex justify-between">
+                    <dt className="text-[#6B7280]">Beban Gaji Karyawan</dt>
+                    <dd className="font-semibold text-[#EF4444] tabular-nums">
+                      -{formatRupiah(metrics.employeeSalaryExpense)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
                     <dt className="text-[#6B7280]">
-                      Pengeluaran Operasional Lainnya (Gaji, Sewa, Utilitas, dll.)
+                      Beban Operasional Lain (Sewa, Utilitas, dll.)
                     </dt>
                     <dd className="font-semibold text-[#EF4444] tabular-nums">
-                      -{formatRupiah(metrics.operationalExpenseNet)}
+                      -{formatRupiah(metrics.otherOperatingExpenses)}
                     </dd>
                   </div>
                   <div className="flex justify-between">
@@ -496,12 +506,13 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                   </div>
                   <div className="my-1.5 border-t border-[#E5E7EB]" />
                   <div className="flex justify-between font-semibold text-[#1A2E26]">
-                    <dt>Total Beban Operasional Keseluruhan</dt>
+                    <dt>Total Beban Operasional Kafe (Non-HPP)</dt>
                     <dd className="text-[#EF4444] tabular-nums">
-                      -{formatRupiah(metrics.totalOperatingExpensesAll)}
+                      -{formatRupiah(metrics.cafeOperatingExpenses)}
                     </dd>
                   </div>
                   <div
+                    data-testid="monthly-report-cafe-profit"
                     className={`flex justify-between rounded-lg px-2.5 py-2 text-xs font-bold ${
                       isProfitable
                         ? 'bg-[#109A58] text-white'
@@ -509,9 +520,9 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     }`}
                   >
                     <dt>
-                      LABA BERSIH STORE (Margin {formatPercent(metrics.netProfitMarginPercent)})
+                      KEUNTUNGAN KAFE (Margin {formatPercent(metrics.netProfitMarginPercent)})
                     </dt>
-                    <dd className="tabular-nums">{formatRupiah(metrics.operatingNetProfit)}</dd>
+                    <dd className="tabular-nums">{formatRupiah(metrics.cafeProfit)}</dd>
                   </div>
                   <div className="flex justify-between pt-1 text-[11px] text-[#6B7280]">
                     <dt>Arus Kas Bersih Bulanan (Kas Masuk − Kas Keluar yang Sudah Dibayar)</dt>
@@ -768,6 +779,134 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     </dd>
                   </div>
                 </dl>
+              </div>
+            </div>
+
+            {/* Section 6: Pengeluaran per Metode Bayar & Tunggakan */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div
+                data-testid="monthly-report-expense-payment-methods"
+                className="rounded-xl border border-[#E5E7EB] p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
+                    6. Pengeluaran Kafe per Metode Bayar
+                  </h3>
+                  <span className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                    Total: {formatRupiah(metrics.expenseByPaymentMethodTotal)}
+                  </span>
+                </div>
+                <dl className="space-y-1.5 text-xs">
+                  {EXPENSE_PAYMENT_METHOD_ORDER.map((label) => {
+                    const amount = metrics.expenseByPaymentMethod[label] ?? 0;
+                    const pct =
+                      metrics.expenseByPaymentMethodTotal > 0
+                        ? Math.round((amount / metrics.expenseByPaymentMethodTotal) * 100)
+                        : 0;
+                    return (
+                      <div key={label} className="flex justify-between gap-2">
+                        <dt className="text-[#6B7280]">
+                          {label}
+                          {label === 'Tunai' && metrics.pettyCashExpenseTotal > 0 && (
+                            <span className="ml-1 text-[10px]">
+                              (termasuk petty cash {formatRupiah(metrics.pettyCashExpenseTotal)})
+                            </span>
+                          )}
+                        </dt>
+                        <dd className="shrink-0 font-semibold text-[#1A2E26] tabular-nums">
+                          {formatRupiah(amount)}{' '}
+                          <span className="font-normal text-[#6B7280]">({pct}%)</span>
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+                <p className="border-t border-[#E5E7EB] pt-2 text-[11px] text-[#6B7280]">
+                  Hanya pembelian sudah dibayar (termasuk tempo yang diselesaikan bulan ini) +
+                  petty cash. HPP Penjualan &amp; Jatah Karyawan tidak termasuk.
+                </p>
+              </div>
+
+              <div
+                data-testid="monthly-report-outstanding-payables"
+                className="rounded-xl border border-[#F59E0B]/35 bg-[#FFFBEB]/40 p-4 space-y-2"
+              >
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
+                  7. Tunggakan Belum Dibayar
+                </h3>
+                <p className="text-lg font-bold text-[#D97706] tabular-nums">
+                  {formatRupiah(metrics.outstandingPayableTotal)}
+                </p>
+                <p className="text-[11px] text-[#6B7280] tabular-nums">
+                  {metrics.outstandingPayableCount} invoice belum lunas sampai akhir bulan laporan
+                  (termasuk invoice bulan sebelumnya).
+                </p>
+                <p className="text-[11px] text-[#92400E]">
+                  Tidak dijumlahkan ke total pengeluaran sudah dibayar per metode.
+                </p>
+              </div>
+            </div>
+
+            {/* Section 8: Saldo Akhir QRIS & Tunai */}
+            <div
+              data-testid="monthly-report-cash-method-balances"
+              className="rounded-xl border border-[#E5E7EB] p-4 space-y-3"
+            >
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
+                  8. Saldo Akhir QRIS &amp; Tunai
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                  Akumulasi kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah
+                  dibayar per metode sampai akhir bulan laporan. Tunai termasuk petty cash.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {cashBalanceRows.map((row) => (
+                  <div
+                    key={row.method}
+                    data-testid={`monthly-report-ending-${row.method}`}
+                    className="rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#1A2E26]">{row.label}</span>
+                      <span
+                        className={`text-base font-bold tabular-nums ${
+                          row.endingBalance < 0 ? 'text-[#EF4444]' : 'text-[#109A58]'
+                        }`}
+                      >
+                        {row.endingBalance < 0 ? '-' : ''}
+                        {formatRupiah(Math.abs(row.endingBalance))}
+                      </span>
+                    </div>
+                    <dl className="mt-2 space-y-1 text-[11px] text-[#4B5563]">
+                      <div className="flex justify-between gap-2">
+                        <dt>Saldo Awal Periode</dt>
+                        <dd className="font-semibold tabular-nums text-[#1A2E26]">
+                          {formatRupiah(row.openingBalance)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt>Kas Masuk Periode</dt>
+                        <dd className="font-semibold tabular-nums text-[#109A58]">
+                          +{formatRupiah(row.periodInflow)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt>Kas Keluar Periode</dt>
+                        <dd className="font-semibold tabular-nums text-[#EF4444]">
+                          -{formatRupiah(row.periodOutflow)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2 border-t border-dashed border-[#E5E7EB] pt-1">
+                        <dt className="font-semibold text-[#1A2E26]">Saldo Akhir</dt>
+                        <dd className="font-bold tabular-nums text-[#1A2E26]">
+                          {formatRupiah(row.endingBalance)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                ))}
               </div>
             </div>
 

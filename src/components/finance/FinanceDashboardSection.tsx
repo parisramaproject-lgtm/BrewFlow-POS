@@ -15,9 +15,10 @@ import {
   Wallet,
   Wrench,
 } from 'lucide-react';
-import type {
-  FinanceDashboardMetrics,
-  FinancePeriodPreset,
+import {
+  EXPENSE_PAYMENT_METHOD_ORDER,
+  type FinanceDashboardMetrics,
+  type FinancePeriodPreset,
 } from '../../utils/financeAnalytics';
 import { formatRupiah } from '../../utils/format';
 
@@ -49,12 +50,14 @@ export function FinanceDashboardSection({
   onJumpToIncome,
   onJumpToPurchasing,
 }: FinanceDashboardSectionProps) {
-  const isProfitPositive = metrics.operatingNetProfit >= 0;
+  const isProfitPositive = metrics.cafeProfit >= 0;
   const isCashFlowPositive = metrics.netCashFlow >= 0;
 
   const paymentMethodEntries = Object.entries(metrics.incomeByPaymentMethod)
     .filter(([, value]) => value > 0)
     .sort((a, b) => b[1] - a[1]);
+
+  const cashBalanceRows = [metrics.cashMethodBalances.qris, metrics.cashMethodBalances.cash];
 
   const isFinanceGroundedValuation = metrics.valuationSource === 'finance_purchases';
 
@@ -257,7 +260,7 @@ export function FinanceDashboardSection({
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#6B7280]">
-              {isOwner ? 'Laba / Rugi Operasional' : 'Arus Kas Bersih'}
+              {isOwner ? 'Keuntungan Kafe' : 'Arus Kas Bersih'}
             </span>
             <span
               className={`flex h-8 w-8 items-center justify-center rounded-xl ${
@@ -276,15 +279,20 @@ export function FinanceDashboardSection({
           {isOwner ? (
             <>
               <p
+                data-testid="finance-kpi-cafe-profit"
                 className={`mt-2 text-xl font-bold tabular-nums ${
                   isProfitPositive ? 'text-[#109A58]' : 'text-[#EF4444]'
                 }`}
               >
-                {metrics.operatingNetProfit < 0 ? '-' : ''}
-                {formatRupiah(Math.abs(metrics.operatingNetProfit))}
+                {metrics.cafeProfit < 0 ? '-' : ''}
+                {formatRupiah(Math.abs(metrics.cafeProfit))}
               </p>
               <p className="mt-1.5 text-[11px] text-[#6B7280] tabular-nums">
-                Laba Kotor: <strong className="text-[#1A2E26]">{formatRupiah(metrics.grossSalesProfit)}</strong> ({metrics.grossMarginPercent}%)
+                Laba Kotor Kafe: <strong className="text-[#1A2E26]">{formatRupiah(metrics.cafeGrossProfit)}</strong>
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                Beban Operasional Kafe:{' '}
+                <strong className="text-[#1A2E26]">{formatRupiah(metrics.cafeOperatingExpenses)}</strong>
               </p>
               <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
                 Arus Kas Bersih:{' '}
@@ -378,6 +386,15 @@ export function FinanceDashboardSection({
               {isOwner && (
                 <>
                   <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#4B5563]">
+                      Pendapatan Operasional (Penjualan ex-pajak + Non-Penjualan)
+                    </span>
+                    <span className="font-semibold text-[#1A2E26] tabular-nums">
+                      {formatRupiah(metrics.operatingRevenue)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[#4B5563]">HPP Penjualan Terjual (Resep Menu)</span>
                     <span className="font-semibold text-[#EF4444] tabular-nums">
                       -{formatRupiah(metrics.salesHppCost)}
@@ -385,36 +402,41 @@ export function FinanceDashboardSection({
                   </div>
 
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F9FAFB] px-3 py-2 font-semibold">
-                    <span className="text-[#1A2E26]">
-                      Laba Kotor Penjualan ({metrics.grossMarginPercent}%)
-                    </span>
+                    <span className="text-[#1A2E26]">Laba Kotor Kafe</span>
                     <span className="text-[#109A58] tabular-nums">
-                      {formatRupiah(metrics.grossSalesProfit)}
+                      {formatRupiah(metrics.cafeGrossProfit)}
                     </span>
                   </div>
-                </>
-              )}
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[#4B5563]">Biaya Operasional (Gaji, Sewa, Utilitas, dll.)</span>
-                <span className="font-semibold text-[#EF4444] tabular-nums">
-                  -{formatRupiah(Math.max(0, metrics.operatingExpenses - metrics.pettyCashExpenseTotal))}
-                </span>
-              </div>
+                  <p className="pt-1 text-[11px] font-semibold uppercase tracking-wide text-[#6B7280]">
+                    Beban Operasional Kafe (Non-HPP)
+                  </p>
 
-              {metrics.pettyCashExpenseTotal > 0 && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#4B5563]">
-                    Petty Cash Kasir ({metrics.pettyCashExpenseCount} transaksi)
-                  </span>
-                  <span className="font-semibold text-[#EF4444] tabular-nums">
-                    -{formatRupiah(metrics.pettyCashExpenseTotal)}
-                  </span>
-                </div>
-              )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#4B5563]">Beban Gaji Karyawan</span>
+                    <span className="font-semibold text-[#EF4444] tabular-nums">
+                      -{formatRupiah(metrics.employeeSalaryExpense)}
+                    </span>
+                  </div>
 
-              {isOwner && (
-                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#4B5563]">
+                      Beban Operasional Lain (Sewa, Utilitas, dll.)
+                    </span>
+                    <span className="font-semibold text-[#EF4444] tabular-nums">
+                      -{formatRupiah(metrics.otherOperatingExpenses)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#4B5563]">
+                      Petty Cash Kasir ({metrics.pettyCashExpenseCount} transaksi)
+                    </span>
+                    <span className="font-semibold text-[#EF4444] tabular-nums">
+                      -{formatRupiah(metrics.pettyCashExpenseTotal)}
+                    </span>
+                  </div>
+
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[#4B5563]">
                       Beban HPP Jatah Karyawan ({metrics.employeeAllowanceCount} porsi)
@@ -424,19 +446,50 @@ export function FinanceDashboardSection({
                     </span>
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 border-t border-dashed border-[#E5E7EB] pt-2 font-semibold">
+                    <span className="text-[#1A2E26]">Total Beban Operasional Kafe</span>
+                    <span className="text-[#EF4444] tabular-nums">
+                      -{formatRupiah(metrics.cafeOperatingExpenses)}
+                    </span>
+                  </div>
+
                   <div
+                    data-testid="finance-cafe-profit"
                     className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-bold ${
                       isProfitPositive
                         ? 'border-[#109A58]/30 bg-[#E6F5EE]/70 text-[#065F46]'
                         : 'border-[#EF4444]/30 bg-[#FEF2F2] text-[#B91C1C]'
                     }`}
                   >
-                    <span>Laba / Rugi Operasional Bersih</span>
+                    <span>Keuntungan Kafe</span>
                     <span className="tabular-nums">
-                      {metrics.operatingNetProfit < 0 ? '-' : ''}
-                      {formatRupiah(Math.abs(metrics.operatingNetProfit))}
+                      {metrics.cafeProfit < 0 ? '-' : ''}
+                      {formatRupiah(Math.abs(metrics.cafeProfit))}
                     </span>
                   </div>
+                </>
+              )}
+
+              {!isOwner && (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#4B5563]">
+                      Biaya Operasional (Gaji, Sewa, Utilitas, dll.)
+                    </span>
+                    <span className="font-semibold text-[#EF4444] tabular-nums">
+                      -{formatRupiah(Math.max(0, metrics.operatingExpenses - metrics.pettyCashExpenseTotal))}
+                    </span>
+                  </div>
+                  {metrics.pettyCashExpenseTotal > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#4B5563]">
+                        Petty Cash Kasir ({metrics.pettyCashExpenseCount} transaksi)
+                      </span>
+                      <span className="font-semibold text-[#EF4444] tabular-nums">
+                        -{formatRupiah(metrics.pettyCashExpenseTotal)}
+                      </span>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -695,6 +748,165 @@ export function FinanceDashboardSection({
           )}
         </section>
       </div>
+
+      {/* Row 4: Pengeluaran per Metode Bayar & Tunggakan */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section
+          data-testid="finance-expense-payment-methods"
+          aria-label="Pengeluaran Kafe per Metode Bayar"
+          className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1A2E26]">
+                Pengeluaran Kafe per Metode Bayar
+              </h3>
+              <p className="mt-0.5 text-xs text-[#6B7280]">
+                Pembelian stok, aset, operasional yang sudah dibayar + petty cash (masuk Tunai).
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-[#6B7280] tabular-nums whitespace-nowrap">
+              Total: {formatRupiah(metrics.expenseByPaymentMethodTotal)}
+            </span>
+          </div>
+
+          <div className="mt-4 space-y-2.5">
+            {EXPENSE_PAYMENT_METHOD_ORDER.map((label) => {
+              const amount = metrics.expenseByPaymentMethod[label] ?? 0;
+              const pct =
+                metrics.expenseByPaymentMethodTotal > 0
+                  ? Math.round((amount / metrics.expenseByPaymentMethodTotal) * 100)
+                  : 0;
+              return (
+                <div key={label} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-[#1A2E26]">
+                      {label}
+                      {label === 'Tunai' && metrics.pettyCashExpenseTotal > 0 && (
+                        <span className="ml-1 font-normal text-[#6B7280]">
+                          (termasuk petty cash {formatRupiah(metrics.pettyCashExpenseTotal)})
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-semibold text-[#1A2E26] tabular-nums">
+                      {formatRupiah(amount)}{' '}
+                      <span className="font-normal text-[#6B7280]">({pct}%)</span>
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#F4F6F5]">
+                    <div
+                      className="h-full rounded-full bg-[#1A2E26]"
+                      style={{ width: `${amount > 0 ? Math.max(4, pct) : 0}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="mt-3 text-[11px] text-[#6B7280]">
+            HPP Penjualan &amp; Jatah Karyawan tidak termasuk karena bukan transaksi pembayaran.
+          </p>
+        </section>
+
+        <section
+          data-testid="finance-outstanding-payables"
+          aria-label="Tunggakan Belum Dibayar"
+          className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#1A2E26]">
+                  Tunggakan Belum Dibayar
+                </h3>
+                <p className="mt-0.5 text-xs text-[#6B7280]">
+                  Seluruh invoice pembelian belum lunas sampai akhir periode, termasuk bulan sebelumnya.
+                </p>
+              </div>
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" />
+            </div>
+            <p
+              data-testid="finance-outstanding-payable-total"
+              className="mt-4 text-2xl font-bold text-[#D97706] tabular-nums"
+            >
+              {formatRupiah(metrics.outstandingPayableTotal)}
+            </p>
+            <p className="mt-1 text-xs text-[#6B7280] tabular-nums">
+              {metrics.outstandingPayableCount} invoice belum lunas
+            </p>
+          </div>
+          <div className="mt-4 rounded-xl border border-[#F59E0B]/35 bg-[#FFFBEB] px-3.5 py-2.5 text-[11px] text-[#92400E]">
+            Tunggakan tidak dijumlahkan ke total sudah dibayar. Pembelian tempo yang
+            diselesaikan pada periode ini masuk ke metode bayar bulan pembayaran.
+          </div>
+        </section>
+      </div>
+
+      {/* Row 5: Saldo Akhir QRIS & Tunai */}
+      <section
+        data-testid="finance-cash-method-balances"
+        aria-label="Saldo Akhir QRIS dan Tunai"
+        className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1A2E26]">Saldo Akhir QRIS &amp; Tunai</h3>
+            <p className="mt-0.5 text-xs text-[#6B7280]">
+              Akumulasi kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah
+              dibayar per metode sampai akhir periode. Tunai termasuk petty cash.
+            </p>
+          </div>
+          <Wallet className="h-4 w-4 shrink-0 text-[#109A58]" />
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          {cashBalanceRows.map((row) => (
+            <div
+              key={row.method}
+              data-testid={`finance-ending-${row.method}`}
+              className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#1A2E26]">{row.label}</span>
+                <span
+                  className={`text-lg font-bold tabular-nums ${
+                    row.endingBalance < 0 ? 'text-[#EF4444]' : 'text-[#109A58]'
+                  }`}
+                >
+                  {row.endingBalance < 0 ? '-' : ''}
+                  {formatRupiah(Math.abs(row.endingBalance))}
+                </span>
+              </div>
+              <dl className="mt-3 space-y-1.5 text-[11px] text-[#4B5563]">
+                <div className="flex justify-between gap-2">
+                  <dt>Saldo Awal Periode</dt>
+                  <dd className="font-semibold tabular-nums text-[#1A2E26]">
+                    {formatRupiah(row.openingBalance)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt>Kas Masuk Periode</dt>
+                  <dd className="font-semibold tabular-nums text-[#109A58]">
+                    +{formatRupiah(row.periodInflow)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt>Kas Keluar Periode</dt>
+                  <dd className="font-semibold tabular-nums text-[#EF4444]">
+                    -{formatRupiah(row.periodOutflow)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2 border-t border-dashed border-[#E5E7EB] pt-1.5">
+                  <dt className="font-semibold text-[#1A2E26]">Saldo Akhir</dt>
+                  <dd className="font-bold tabular-nums text-[#1A2E26]">
+                    {formatRupiah(row.endingBalance)}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

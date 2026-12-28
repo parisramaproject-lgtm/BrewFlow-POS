@@ -126,7 +126,12 @@ export function decodePurchaseNotesWithMeta(rawNotes: unknown): {
     if (typeof parsed.pb === 'string' && parsed.pb.trim()) {
       meta.paid_by_name = parsed.pb;
     }
-    if (parsed.sm === 'cash' || parsed.sm === 'transfer' || parsed.sm === 'qris') {
+    if (
+      parsed.sm === 'cash' ||
+      parsed.sm === 'transfer' ||
+      parsed.sm === 'qris' ||
+      parsed.sm === 'debit'
+    ) {
       meta.settlement_payment_method = parsed.sm;
     }
     if (typeof parsed.sn === 'string' && parsed.sn.trim()) {
@@ -394,7 +399,8 @@ export function hydratePurchaseRowFromDb(
       : noteMeta?.settlement_payment_method ??
         (row.settlement_payment_method === 'cash' ||
         row.settlement_payment_method === 'transfer' ||
-        row.settlement_payment_method === 'qris'
+        row.settlement_payment_method === 'qris' ||
+        row.settlement_payment_method === 'debit'
           ? row.settlement_payment_method
           : undefined);
   const effectiveSettlementNotes =

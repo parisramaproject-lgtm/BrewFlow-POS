@@ -1,11 +1,14 @@
 import type {
   EmployeeAllowanceLog,
   ExpenseCategoryId,
+  ExpensePaymentMethod,
+  ExpensePaymentStatus,
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   InventoryItem,
   MenuItem,
   OrderRecord,
+  PettyCashFinanceApprovalStatus,
   PettyCashTransaction,
   PurchaseItemRecord,
   PurchaseRecord,
@@ -77,13 +80,29 @@ export function getFinanceIncomeCategoryLabel(id: FinanceIncomeCategoryId): stri
   return getFinanceIncomeCategory(id).label;
 }
 
-export type FinancePeriodPreset = 'today' | '7d' | 'month' | 'all' | 'custom_month';
+export type FinancePeriodPreset =
+  | 'today'
+  | '7d'
+  | 'month'
+  | 'all'
+  | 'custom_month'
+  | 'custom_range';
 
 export interface FinancePeriodFilter {
   preset: FinancePeriodPreset;
   /** YYYY-MM when preset === 'custom_month' */
   customMonth?: string;
+  /** YYYY-MM-DD (local, inclusive) when preset === 'custom_range' */
+  startDate?: string;
+  /** YYYY-MM-DD (local, inclusive) when preset === 'custom_range' */
+  endDate?: string;
   now?: Date;
+}
+
+function toLocalYmd(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`;
 }
 
 export function isTimestampInFinancePeriod(iso: string, filter: FinancePeriodFilter): boolean {
@@ -106,6 +125,13 @@ export function isTimestampInFinancePeriod(iso: string, filter: FinancePeriodFil
     return date.getTime() >= sevenDaysAgo.getTime() && date.getTime() <= now.getTime() + 86_400_000;
   }
 
+  if (filter.preset === 'custom_range') {
+    const ymd = toLocalYmd(date);
+    if (filter.startDate && ymd < filter.startDate) return false;
+    if (filter.endDate && ymd > filter.endDate) return false;
+    return true;
+  }
+
   if (filter.preset === 'custom_month' && filter.customMonth) {
     const [yStr, mStr] = filter.customMonth.split('-');
     const y = Number(yStr);
@@ -116,6 +142,63 @@ export function isTimestampInFinancePeriod(iso: string, filter: FinancePeriodFil
 
   // Default: current calendar month ('month')
   return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth();
+}
+
+/**
+ * Batas awal/akhir periode lokal untuk perhitungan saldo kumulatif & tunggakan.
+ * `null` berarti tanpa batas (preset `all`).
+ */
+export function resolveFinancePeriodBounds(
+  filter: FinancePeriodFilter,
+  nowInput?: Date
+): { start: Date | null; end: Date | null } {
+  if (filter.preset === 'all') return { start: null, end: null };
+  const now = filter.now ?? nowInput ?? new Date();
+  const startOfDay = (y: number, mZeroBased: number, d: number) =>
+    new Date(y, mZeroBased, d, 0, 0, 0, 0);
+  const endOfDay = (y: number, mZeroBased: number, d: number) =>
+    new Date(y, mZeroBased, d, 23, 59, 59, 999);
+
+  if (filter.preset === 'today') {
+    return {
+      start: startOfDay(now.getFullYear(), now.getMonth(), now.getDate()),
+      end: endOfDay(now.getFullYear(), now.getMonth(), now.getDate()),
+    };
+  }
+
+  if (filter.preset === '7d') {
+    const start = startOfDay(now.getFullYear(), now.getMonth(), now.getDate());
+    start.setDate(start.getDate() - 6);
+    return {
+      start,
+      end: endOfDay(now.getFullYear(), now.getMonth(), now.getDate()),
+    };
+  }
+
+  if (filter.preset === 'custom_range') {
+    const start = filter.startDate ? new Date(`${filter.startDate}T00:00:00`) : null;
+    const end = filter.endDate ? new Date(`${filter.endDate}T23:59:59.999`) : null;
+    return {
+      start: start && !Number.isNaN(start.getTime()) ? start : null,
+      end: end && !Number.isNaN(end.getTime()) ? end : null,
+    };
+  }
+
+  if (filter.preset === 'custom_month' && filter.customMonth) {
+    const [yStr, mStr] = filter.customMonth.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    if (!Number.isFinite(y) || !Number.isFinite(m)) return { start: null, end: null };
+    return {
+      start: startOfDay(y, m - 1, 1),
+      end: endOfDay(y, m, 0),
+    };
+  }
+
+  return {
+    start: startOfDay(now.getFullYear(), now.getMonth(), 1),
+    end: endOfDay(now.getFullYear(), now.getMonth() + 1, 0),
+  };
 }
 
 const CANCELLED_STATUS_TOKENS = new Set([
@@ -189,6 +272,84 @@ export interface ExpenseCategoryBreakdownRow {
   count: number;
 }
 
+export type ExpenseMethodLabel = 'QRIS' | 'Tunai' | 'Transfer Bank' | 'Kartu Debit';
+
+export const EXPENSE_PAYMENT_METHOD_ORDER: ExpenseMethodLabel[] = [
+  'QRIS',
+  'Tunai',
+  'Transfer Bank',
+  'Kartu Debit',
+];
+
+export function resolveExpensePaymentMethodLabel(method?: string | null): ExpenseMethodLabel {
+  if (method === 'qris') return 'QRIS';
+  if (method === 'cash') return 'Tunai';
+  if (method === 'debit') return 'Kartu Debit';
+  return 'Transfer Bank';
+}
+
+export function createEmptyExpenseByPaymentMethod(): Record<ExpenseMethodLabel, number> {
+  return { QRIS: 0, Tunai: 0, 'Transfer Bank': 0, 'Kartu Debit': 0 };
+}
+
+export interface CashMethodBalanceRow {
+  method: 'qris' | 'cash';
+  label: 'QRIS' | 'Tunai';
+  openingBalance: number;
+  periodInflow: number;
+  periodOutflow: number;
+  periodNetFlow: number;
+  cumulativeInflow: number;
+  cumulativeOutflow: number;
+  endingBalance: number;
+}
+
+export interface CashMethodEndingBalances {
+  qris: CashMethodBalanceRow;
+  cash: CashMethodBalanceRow;
+}
+
+export interface CashBalanceOrderInput {
+  order_number: string;
+  status?: string | null;
+  notes?: string | null;
+  payment_method?: string | null;
+  total_amount: number;
+  created_at: string;
+}
+
+export interface CashBalancePurchaseInput {
+  invoice_number: string;
+  total_cost: number;
+  payment_status?: ExpensePaymentStatus;
+  payment_method?: ExpensePaymentMethod;
+  settlement_payment_method?: ExpensePaymentMethod;
+  paid_at?: string;
+  purchase_date: string;
+}
+
+export interface CashBalanceIncomeInput {
+  reference_number?: string | null;
+  amount: number;
+  payment_method?: string | null;
+  income_date: string;
+}
+
+export interface CashBalancePettyCashInput {
+  reference_number?: string | null;
+  entry_type: 'expense' | 'topup';
+  amount: number;
+  transaction_date: string;
+  finance_approval_status?: PettyCashFinanceApprovalStatus;
+}
+
+export interface CashBalanceLedgerInputs {
+  orders: CashBalanceOrderInput[];
+  purchases: CashBalancePurchaseInput[];
+  financeIncomes: CashBalanceIncomeInput[];
+  pettyCashTransactions: CashBalancePettyCashInput[];
+}
+
 export interface FinanceDashboardMetrics {
   // Pemasukan (Income)
   posSalesCount: number;
@@ -220,12 +381,36 @@ export interface FinanceDashboardMetrics {
   totalPurchaseDiscountSaved: number;
   /** Total pembelian (stok + aset + opex) apa pun status bayarnya — dasar Laba Rugi akrual. */
   totalPurchaseAccrual: number;
-  /** Pembelian tempo yang belum dibayar (tidak mengurangi kas). */
+  /** Tunggakan: seluruh invoice pembelian belum lunas sampai akhir periode (termasuk bulan sebelumnya). */
   unpaidPurchaseTotal: number;
+  outstandingPayableTotal: number;
+  outstandingPayableCount: number;
   /** Kas keluar riil: hanya pembelian yang sudah dibayar. */
   totalCashOutflow: number;
   employeeAllowanceCount: number;
   employeeAllowanceHpp: number;
+
+  // Keuntungan Kafe (HPP tetap terpisah dari Beban Operasional Kafe)
+  /** Pendapatan Operasional = Penjualan ex-pajak + Pemasukan Non-Penjualan Operasional. */
+  operatingRevenue: number;
+  /** Laba Kotor = Pendapatan Operasional - HPP Penjualan. */
+  cafeGrossProfit: number;
+  /** Beban gaji karyawan dari transaksi kategori `gaji_karyawan` pada periode. */
+  employeeSalaryExpense: number;
+  /** Beban operasional lain (non-gaji, non-petty cash) dari transaksi pembelian operasional. */
+  otherOperatingExpenses: number;
+  /** Beban Operasional Kafe = gaji + operasional lain + petty cash + jatah karyawan (tanpa HPP penjualan). */
+  cafeOperatingExpenses: number;
+  /** Keuntungan Kafe = Laba Kotor - Beban Operasional Kafe. */
+  cafeProfit: number;
+
+  // Pengeluaran per Metode Bayar (hanya transaksi pembayaran riil)
+  /** Seluruh pembelian sudah dibayar pada periode + petty cash (Tunai). Total = totalCashOutflow. */
+  expenseByPaymentMethod: Record<ExpenseMethodLabel, number>;
+  expenseByPaymentMethodTotal: number;
+
+  // Saldo akhir kumulatif QRIS & Tunai sampai akhir periode
+  cashMethodBalances: CashMethodEndingBalances;
 
   // Laba Rugi & Arus Kas
   /** Operating P&L: (Penjualan ex-pajak + Pemasukan Non-Penjualan Operasional) - HPP Terjual - Biaya Operasional - Beban HPP Jatah Karyawan */
@@ -478,6 +663,233 @@ export function summarizePettyCashExpensesForPeriod(
   return { total, count };
 }
 
+/** Tanggal kas keluar pembelian: `paid_at` (bulan pembayaran), fallback `purchase_date` untuk data lama. */
+export function resolvePurchasePaymentDate(
+  purchase: Pick<PurchaseRecord, 'paid_at' | 'purchase_date'>
+): string {
+  return purchase.paid_at || purchase.purchase_date;
+}
+
+/**
+ * Metode bayar efektif pembelian. Untuk pembelian tempo yang diselesaikan,
+ * `settlement_payment_method` (metode penyelesaian) dipakai lebih dulu.
+ */
+export function resolvePurchaseSettlementMethod(
+  purchase: Pick<PurchaseRecord, 'settlement_payment_method' | 'payment_method'>
+): ExpensePaymentMethod {
+  return purchase.settlement_payment_method ?? purchase.payment_method ?? 'transfer';
+}
+
+/**
+ * Pengeluaran kafe per metode bayar untuk periode terpilih.
+ * Hanya transaksi pembayaran riil yang sudah dibayar:
+ * - seluruh pembelian (stok, aset, operasional) dengan status lunas, pada tanggal
+ *   `paid_at || purchase_date` (pembelian tempo masuk bulan/metode penyelesaian);
+ * - pengeluaran petty cash non-ditolak (masuk Tunai).
+ * Pembelian hasil konfirmasi petty cash dikecualikan agar tidak dihitung dobel.
+ * Jumlah seluruh bucket = `totalCashOutflow`.
+ */
+export function summarizeExpensesByPaymentMethod(params: {
+  purchases: PurchaseRecord[];
+  pettyCashTransactions: PettyCashTransaction[];
+  filter: FinancePeriodFilter;
+}): Record<ExpenseMethodLabel, number> {
+  const { purchases, pettyCashTransactions, filter } = params;
+  const pettyCashRefSet = buildPettyCashReferenceSet(pettyCashTransactions);
+  const pettyCashExpense = summarizePettyCashExpensesForPeriod(pettyCashTransactions, filter);
+  const result = createEmptyExpenseByPaymentMethod();
+
+  for (const purchase of purchases) {
+    if (isPettyCashLinkedPurchaseRecord(purchase, pettyCashRefSet)) continue;
+    if (resolvePurchasePaymentStatus(purchase) !== 'paid') continue;
+    if (!isTimestampInFinancePeriod(resolvePurchasePaymentDate(purchase), filter)) continue;
+    const label = resolveExpensePaymentMethodLabel(resolvePurchaseSettlementMethod(purchase));
+    result[label] += Math.max(0, Math.round(Number(purchase.total_cost) || 0));
+  }
+  result.Tunai += pettyCashExpense.total;
+  return result;
+}
+
+export function sumExpensesByPaymentMethod(
+  breakdown: Record<ExpenseMethodLabel, number>
+): number {
+  return EXPENSE_PAYMENT_METHOD_ORDER.reduce((sum, label) => sum + (breakdown[label] ?? 0), 0);
+}
+
+/**
+ * Tunggakan: seluruh invoice pembelian yang belum lunas sampai akhir periode,
+ * termasuk invoice bulan sebelumnya. Pembelian yang baru dibayar setelah akhir
+ * periode juga dianggap belum lunas pada saat itu. Pembelian petty cash
+ * dikecualikan karena sudah tercatat sebagai pengeluaran petty cash.
+ */
+export function calculateOutstandingPayablesAsOfEnd(params: {
+  purchases: Array<
+    Pick<
+      PurchaseRecord,
+      'invoice_number' | 'total_cost' | 'payment_status' | 'paid_at' | 'purchase_date'
+    >
+  >;
+  pettyCashTransactions: Array<Pick<PettyCashTransaction, 'reference_number'>>;
+  end: Date | null;
+}): { total: number; count: number } {
+  const { purchases, pettyCashTransactions, end } = params;
+  const pettyCashRefSet = new Set(
+    pettyCashTransactions
+      .map((tx) => (tx.reference_number ?? '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const endMs = end ? end.getTime() : null;
+  let total = 0;
+  let count = 0;
+
+  for (const purchase of purchases) {
+    const refKey = (purchase.invoice_number ?? '').trim().toUpperCase();
+    if (refKey && pettyCashRefSet.has(refKey)) continue;
+    const purchaseMs = new Date(purchase.purchase_date).getTime();
+    if (endMs !== null && (Number.isNaN(purchaseMs) || purchaseMs > endMs)) continue;
+
+    let isUnpaid = resolvePurchasePaymentStatus(purchase) === 'unpaid';
+    if (!isUnpaid && endMs !== null && purchase.paid_at) {
+      const paidMs = new Date(purchase.paid_at).getTime();
+      if (!Number.isNaN(paidMs) && paidMs > endMs) isUnpaid = true;
+    }
+    if (!isUnpaid) continue;
+
+    total += Math.max(0, Math.round(Number(purchase.total_cost) || 0));
+    count += 1;
+  }
+  return { total, count };
+}
+
+/**
+ * Saldo akhir kumulatif QRIS & Tunai sampai akhir periode:
+ * akumulasi pemasukan metode (POS selesai + pemasukan manual, termasuk modal)
+ * dikurangi pengeluaran sudah dibayar metode tersebut (pembelian QRIS/Tunai
+ * + petty cash non-ditolak untuk Tunai) sejak data tersedia.
+ * Saldo awal periode = arus kumulatif sebelum awal periode.
+ */
+export function calculateCashMethodEndingBalances(
+  ledger: CashBalanceLedgerInputs,
+  filter: FinancePeriodFilter
+): CashMethodEndingBalances {
+  const bounds = resolveFinancePeriodBounds(filter);
+  const startMs = bounds.start ? bounds.start.getTime() : null;
+  const endMs = bounds.end ? bounds.end.getTime() : null;
+
+  const cancelledOrderNumbers = new Set(
+    ledger.orders
+      .filter((order) => normalizeOrderStatus(order.status, order.notes) === 'cancelled')
+      .map((order) => String(order.order_number ?? '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const pettyCashRefSet = new Set(
+    (ledger.pettyCashTransactions ?? [])
+      .map((tx) => (tx.reference_number ?? '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  interface CashFlowEntry {
+    method: 'qris' | 'cash';
+    kind: 'in' | 'out';
+    amount: number;
+    time: number;
+  }
+  const flows: CashFlowEntry[] = [];
+  const pushFlow = (
+    method: 'qris' | 'cash' | null,
+    kind: 'in' | 'out',
+    amount: unknown,
+    iso: string
+  ) => {
+    if (!method) return;
+    const time = new Date(iso).getTime();
+    if (Number.isNaN(time)) return;
+    const rounded = Math.max(0, Math.round(Number(amount) || 0));
+    if (rounded <= 0) return;
+    flows.push({ method, kind, amount: rounded, time });
+  };
+  const resolveInflowMethod = (raw?: string | null): 'qris' | 'cash' | null =>
+    raw === 'qris' ? 'qris' : raw === 'cash' ? 'cash' : null;
+
+  for (const order of ledger.orders) {
+    if (normalizeOrderStatus(order.status, order.notes) !== 'completed') continue;
+    pushFlow(
+      resolveInflowMethod(order.payment_method),
+      'in',
+      order.total_amount,
+      order.created_at
+    );
+  }
+
+  for (const income of ledger.financeIncomes) {
+    const refKey = (income.reference_number ?? '').trim().toUpperCase();
+    if (refKey && cancelledOrderNumbers.has(refKey)) continue;
+    pushFlow(
+      resolveInflowMethod(income.payment_method),
+      'in',
+      income.amount,
+      income.income_date
+    );
+  }
+
+  for (const purchase of ledger.purchases) {
+    const refKey = (purchase.invoice_number ?? '').trim().toUpperCase();
+    if (refKey && pettyCashRefSet.has(refKey)) continue;
+    if (resolvePurchasePaymentStatus(purchase) !== 'paid') continue;
+    const method = resolvePurchaseSettlementMethod(purchase);
+    if (method !== 'qris' && method !== 'cash') continue;
+    pushFlow(
+      method,
+      'out',
+      purchase.total_cost,
+      purchase.paid_at || purchase.purchase_date
+    );
+  }
+
+  for (const tx of ledger.pettyCashTransactions ?? []) {
+    if (tx.entry_type !== 'expense') continue;
+    if (resolvePettyCashApprovalStatus(tx) === 'rejected') continue;
+    pushFlow('cash', 'out', tx.amount, tx.transaction_date);
+  }
+
+  const buildRow = (method: 'qris' | 'cash', label: 'QRIS' | 'Tunai'): CashMethodBalanceRow => {
+    let cumulativeInOut = 0;
+    let cumulativeOut = 0;
+    let periodIn = 0;
+    let periodOut = 0;
+    for (const flow of flows) {
+      if (flow.method !== method) continue;
+      if (endMs !== null && flow.time > endMs) continue;
+      const inPeriod =
+        (startMs === null || flow.time >= startMs) && (endMs === null || flow.time <= endMs);
+      if (flow.kind === 'in') {
+        cumulativeInOut += flow.amount;
+        if (inPeriod) periodIn += flow.amount;
+      } else {
+        cumulativeOut += flow.amount;
+        if (inPeriod) periodOut += flow.amount;
+      }
+    }
+    const openingBalance = cumulativeInOut - periodIn - (cumulativeOut - periodOut);
+    return {
+      method,
+      label,
+      openingBalance,
+      periodInflow: periodIn,
+      periodOutflow: periodOut,
+      periodNetFlow: periodIn - periodOut,
+      cumulativeInflow: cumulativeInOut,
+      cumulativeOutflow: cumulativeOut,
+      endingBalance: cumulativeInOut - cumulativeOut,
+    };
+  };
+
+  return {
+    qris: buildRow('qris', 'QRIS'),
+    cash: buildRow('cash', 'Tunai'),
+  };
+}
+
 const POS_ALLOWANCE_ORDER_REF_PATTERN = /Order\s+([A-Z0-9-]+)/i;
 
 /**
@@ -636,6 +1048,7 @@ export function calculateFinanceDashboardMetrics(params: {
   let packagingPurchases = 0;
   let assetPurchases = 0;
   let operatingExpenses = 0;
+  let employeeSalaryExpense = 0;
   let totalPurchaseDiscountSaved = 0;
   let totalCashOutflowFromPaidPurchases = 0;
   let unpaidPurchaseTotal = 0;
@@ -657,6 +1070,9 @@ export function calculateFinanceDashboardMetrics(params: {
       rawMaterialPurchases += cost;
     } else {
       operatingExpenses += cost;
+      if (catDef.id === 'gaji_karyawan') {
+        employeeSalaryExpense += cost;
+      }
     }
 
     const itemDisc = Math.max(0, Number(p.total_item_discount) || 0);
@@ -679,6 +1095,8 @@ export function calculateFinanceDashboardMetrics(params: {
   }
 
   const stockAndAssetPurchases = rawMaterialPurchases + packagingPurchases + assetPurchases;
+  // Beban operasional dari transaksi pembelian (non-stok/aset) sebelum petty cash.
+  const operationalPurchasesTotal = operatingExpenses;
   // Pengeluaran petty cash kasir (semua status kecuali ditolak) adalah beban operasional
   // dan kas keluar, sama seperti perlakuan di Laporan Bulanan.
   operatingExpenses += pettyCashExpense.total;
@@ -689,13 +1107,40 @@ export function calculateFinanceDashboardMetrics(params: {
   for (const p of params.purchases) {
     if (isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)) continue;
     if (resolvePurchasePaymentStatus(p) !== 'paid') continue;
-    if (!isTimestampInFinancePeriod(p.paid_at || p.purchase_date, filter)) continue;
-    totalCashOutflowFromPaidPurchases += Math.max(0, Number(p.total_cost) || 0);
+    if (!isTimestampInFinancePeriod(resolvePurchasePaymentDate(p), filter)) continue;
+    totalCashOutflowFromPaidPurchases += Math.max(0, Math.round(Number(p.total_cost) || 0));
   }
   const totalCashOutflow = totalCashOutflowFromPaidPurchases + pettyCashExpense.total;
 
   const employeeAllowanceHpp = Math.round(
     periodAllowances.reduce((acc, a) => acc + Math.max(0, Number(a.total_hpp) || 0), 0)
+  );
+
+  // Tunggakan: seluruh invoice belum lunas sampai akhir periode (termasuk bulan sebelumnya).
+  const periodBounds = resolveFinancePeriodBounds(filter);
+  const outstandingPayables = calculateOutstandingPayablesAsOfEnd({
+    purchases: params.purchases,
+    pettyCashTransactions,
+    end: periodBounds.end,
+  });
+
+  // Pengeluaran kafe per metode bayar (hanya sudah dibayar; total = totalCashOutflow).
+  const expenseByPaymentMethod = summarizeExpensesByPaymentMethod({
+    purchases: params.purchases,
+    pettyCashTransactions,
+    filter,
+  });
+  const expenseByPaymentMethodTotal = sumExpensesByPaymentMethod(expenseByPaymentMethod);
+
+  // Saldo akhir kumulatif QRIS & Tunai sampai akhir periode.
+  const cashMethodBalances = calculateCashMethodEndingBalances(
+    {
+      orders: params.orders,
+      purchases: params.purchases,
+      financeIncomes: params.financeIncomes,
+      pettyCashTransactions,
+    },
+    filter
   );
 
   // Operating Net Profit (Laba/Rugi Operasional):
@@ -707,6 +1152,25 @@ export function calculateFinanceDashboardMetrics(params: {
       operatingExpenses -
       employeeAllowanceHpp
   );
+
+  // Keuntungan Kafe: HPP Penjualan tetap baris terpisah, bukan bagian beban operasional.
+  // - Laba Kotor = Pendapatan Operasional - HPP Penjualan
+  // - Beban Operasional Kafe = gaji + operasional lain + petty cash + jatah karyawan
+  // - Keuntungan Kafe = Laba Kotor - Beban Operasional Kafe
+  const operatingRevenue = Math.round(salesRevenueExTax + manualOperatingIncome);
+  const salesHppCostRounded = Math.round(salesHppCost);
+  const employeeSalaryExpenseRounded = Math.round(employeeSalaryExpense);
+  const otherOperatingExpenses = Math.max(
+    0,
+    Math.round(operationalPurchasesTotal - employeeSalaryExpense)
+  );
+  const cafeGrossProfit = operatingRevenue - salesHppCostRounded;
+  const cafeOperatingExpenses =
+    employeeSalaryExpenseRounded +
+    otherOperatingExpenses +
+    Math.round(pettyCashExpense.total) +
+    employeeAllowanceHpp;
+  const cafeProfit = cafeGrossProfit - cafeOperatingExpenses;
 
   // Net Cash Flow (Arus Kas Bersih): Total Kas Masuk - Total Kas Keluar
   const netCashFlow = Math.round(totalCashInflow - totalCashOutflow);
@@ -741,9 +1205,20 @@ export function calculateFinanceDashboardMetrics(params: {
     totalPurchaseDiscountSaved: Math.round(totalPurchaseDiscountSaved),
     totalPurchaseAccrual: Math.round(stockAndAssetPurchases + operatingExpenses),
     unpaidPurchaseTotal: Math.round(unpaidPurchaseTotal),
+    outstandingPayableTotal: outstandingPayables.total,
+    outstandingPayableCount: outstandingPayables.count,
     totalCashOutflow: Math.round(totalCashOutflow),
     employeeAllowanceCount: periodAllowances.length,
     employeeAllowanceHpp,
+    operatingRevenue,
+    cafeGrossProfit,
+    employeeSalaryExpense: employeeSalaryExpenseRounded,
+    otherOperatingExpenses,
+    cafeOperatingExpenses,
+    cafeProfit,
+    expenseByPaymentMethod,
+    expenseByPaymentMethodTotal,
+    cashMethodBalances,
     operatingNetProfit,
     netCashFlow,
     valuationSource: valuation.valuationSource,
