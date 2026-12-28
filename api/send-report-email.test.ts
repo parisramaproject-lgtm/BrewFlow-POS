@@ -46,25 +46,37 @@ test('parseOwnerReportEmailPayload rejects invalid period and sanitizes payload'
       cashMethodBalances: {
         qris: {
           label: 'QRIS',
-          openingBalance: 100000,
           periodInflow: 500000,
           periodOutflow: 100000,
           periodNetFlow: 400000,
-          cumulativeInflow: 600000,
-          cumulativeOutflow: 100000,
           endingBalance: 500000,
+          // Field kumulatif lama harus diabaikan oleh parser baru.
+          openingBalance: 999999,
+          cumulativeInflow: 9999999,
         },
         cash: {
           label: 'Tunai',
-          openingBalance: 50000,
           periodInflow: 100000,
           periodOutflow: 250000,
           periodNetFlow: -150000,
-          cumulativeInflow: 150000,
-          cumulativeOutflow: 250000,
           endingBalance: -100000,
         },
       },
+      unpaidOwnerAdvanceTotal: 175000,
+      unpaidOwnerAdvanceCount: 2,
+      unpaidOwnerAdvancesByPayer: [
+        {
+          payerName: '  Owner <Ipan>  ',
+          total: 175000,
+          count: 2,
+          items: Array.from({ length: 10 }, (_, i) => ({
+            invoiceNumber: ` INV-${i + 1} `,
+            supplierName: ` Supplier <${i + 1}> `,
+            purchaseDate: '2026-11-10T03:00:00.000Z',
+            totalCost: i === 0 ? 100000 : 83000,
+          })),
+        },
+      ],
     },
   });
 
@@ -96,7 +108,21 @@ test('parseOwnerReportEmailPayload rejects invalid period and sanitizes payload'
   assert.equal(parsed?.outstandingPayableTotal, 125000);
   assert.equal(parsed?.outstandingPayableCount, 2);
   assert.equal(parsed?.cashMethodBalances.qris.endingBalance, 500000);
+  assert.equal(parsed?.cashMethodBalances.qris.periodInflow, 500000);
+  assert.equal(parsed?.cashMethodBalances.qris.periodOutflow, 100000);
+  assert.equal('openingBalance' in (parsed?.cashMethodBalances.qris ?? {}), false);
   assert.equal(parsed?.cashMethodBalances.cash.endingBalance, -100000);
+  assert.equal(parsed?.unpaidOwnerAdvanceTotal, 175000);
+  assert.equal(parsed?.unpaidOwnerAdvanceCount, 2);
+  assert.equal(parsed?.unpaidOwnerAdvancesByPayer.length, 1);
+  assert.equal(parsed?.unpaidOwnerAdvancesByPayer[0].payerName, 'Owner <Ipan>');
+  assert.equal(parsed?.unpaidOwnerAdvancesByPayer[0].items.length, 5);
+  assert.deepEqual(parsed?.unpaidOwnerAdvancesByPayer[0].items[0], {
+    invoiceNumber: 'INV-1',
+    supplierName: 'Supplier <1>',
+    purchaseDate: '2026-11-10T03:00:00.000Z',
+    totalCost: 100000,
+  });
 });
 
 test('buildReportEmailContent formats analysis, rupiah, and escapes HTML', () => {
@@ -143,25 +169,42 @@ test('buildReportEmailContent formats analysis, rupiah, and escapes HTML', () =>
       expenseByPaymentMethodTotal: 6750000,
       outstandingPayableTotal: 765000,
       outstandingPayableCount: 3,
+      unpaidOwnerAdvanceTotal: 175000,
+      unpaidOwnerAdvanceCount: 2,
+      unpaidOwnerAdvancesByPayer: [
+        {
+          payerName: 'Owner <Ipan>',
+          total: 175000,
+          count: 2,
+          items: [
+            {
+              invoiceNumber: 'INV-ADV-1',
+              supplierName: 'Supplier <A>',
+              purchaseDate: '2026-11-10T03:00:00.000Z',
+              totalCost: 100000,
+            },
+            {
+              invoiceNumber: 'INV-ADV-2',
+              supplierName: 'Supplier B',
+              purchaseDate: '2026-11-11T03:00:00.000Z',
+              totalCost: 75000,
+            },
+          ],
+        },
+      ],
       cashMethodBalances: {
         qris: {
           label: 'QRIS',
-          openingBalance: 1000000,
           periodInflow: 12000000,
           periodOutflow: 3000000,
           periodNetFlow: 9000000,
-          cumulativeInflow: 13000000,
-          cumulativeOutflow: 3124000,
           endingBalance: 9876000,
         },
         cash: {
           label: 'Tunai',
-          openingBalance: 500000,
           periodInflow: 5000000,
           periodOutflow: 3155000,
           periodNetFlow: 1845000,
-          cumulativeInflow: 5500000,
-          cumulativeOutflow: 3155000,
           endingBalance: 2345000,
         },
       },
@@ -198,12 +241,21 @@ test('buildReportEmailContent formats analysis, rupiah, and escapes HTML', () =>
   assert.match(content.text, /QRIS: Rp 3\.000\.000/);
   assert.match(content.text, /Total Sudah Dibayar: Rp 6\.750\.000/);
   assert.match(content.text, /Tunggakan s\/d Akhir Periode: Rp 765\.000 \(3 invoice/);
-  assert.match(content.text, /QRIS: Saldo Awal Rp 1\.000\.000 .* SALDO AKHIR Rp 9\.876\.000/);
-  assert.match(content.text, /Tunai: Saldo Awal Rp 500\.000 .* SALDO AKHIR Rp 2\.345\.000/);
+  assert.match(
+    content.text,
+    /TALANGAN OWNER BELUM DIGANTI:[\s\S]*Total Talangan Belum Diganti: Rp 175\.000 \(2 invoice\)/
+  );
+  assert.match(content.text, /- Owner <Ipan>: Rp 175\.000 \(2 invoice\)/);
+  assert.match(content.text, /INV-ADV-1 · Supplier <A> · 2026-11-10 · Rp 100\.000/);
+  assert.match(content.text, /QRIS: Masuk Rp 12\.000\.000 - Keluar Rp 3\.000\.000 = SALDO AKHIR Rp 9\.876\.000/);
+  assert.match(content.text, /Tunai: Masuk Rp 5\.000\.000 - Keluar Rp 3\.155\.000 = SALDO AKHIR Rp 2\.345\.000/);
+  assert.doesNotMatch(content.text, /Saldo Awal Rp/);
   assert.match(content.html, /Rp 8\.300\.000/);
   assert.match(content.html, /Keuntungan Kafe/);
   assert.match(content.html, /Pengeluaran Kafe per Metode Bayar/);
   assert.match(content.html, /Tunggakan Belum Dibayar/);
+  assert.match(content.html, /Talangan Owner Belum Diganti/);
+  assert.match(content.html, /Supplier &lt;A&gt;/);
   assert.match(content.html, /Rp 9\.876\.000/);
   assert.match(content.html, /Rp 2\.345\.000/);
   assert.match(content.html, /Listrik &amp; Air/);

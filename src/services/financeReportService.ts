@@ -92,9 +92,13 @@ function localDateBounds(startDate: string, endDate: string): { startIso: string
  *
  * Selain transaksi di dalam periode, data historis sampai akhir periode ikut
  * diambil agar laporan bisa menghitung:
- * - saldo akhir kumulatif QRIS & Tunai (pemasukan - pengeluaran historis),
- * - tunggakan invoice belum lunas dari bulan sebelumnya, dan
- * - arus kas keluar dari tempo bulan lalu yang dibayar pada periode ini.
+ * - tunggakan invoice belum lunas dari bulan sebelumnya,
+ * - talangan Owner belum diganti (invoice belum lunas dengan `paid_by_name`),
+ * - arus kas keluar dari tempo bulan lalu yang dibayar pada periode ini, dan
+ * - saldo berjalan petty cash (top-up/modal awal shift bulan sebelumnya).
+ *
+ * Saldo akhir QRIS & Tunai dihitung per periode/bulan dari transaksi di dalam
+ * periode saja (bukan akumulasi lintas bulan).
  *
  * `purchases`: semua nota dengan `purchase_date <= akhir periode` + nota yang
  * `paid_at`-nya di dalam periode (untuk tempo bulan lalu yang diselesaikan).
@@ -126,9 +130,9 @@ export async function fetchFinanceReportRange(params: {
       return { data: null, error: `Gagal memuat pesanan: ${ordersRes.error}` };
     }
 
-    // Order sebelum periode (tanpa item) hanya untuk menghitung saldo kumulatif
-    // QRIS/Tunai dan referensi order batal. Kegagalan query ini tidak menggagalkan
-    // laporan; saldo kumulatif dihitung dari data yang tersedia.
+    // Order sebelum periode (tanpa item) dipakai untuk referensi order batal
+    // (mis. pemasukan manual yang menempel ke order batal di periode ini).
+    // Kegagalan query ini tidak menggagalkan laporan.
     const priorOrdersRes = await fetchAllPages<Record<string, unknown>>(() =>
       client
         .from('orders')
@@ -187,7 +191,7 @@ export async function fetchFinanceReportRange(params: {
     }
 
     // Semua pembelian sampai akhir periode (termasuk bulan-bulan sebelumnya)
-    // dibutuhkan untuk saldo kumulatif QRIS/Tunai, tunggakan invoice lama,
+    // dibutuhkan untuk tunggakan invoice lama, talangan Owner belum diganti,
     // valuasi aset/stok all-time, dan pencocokan pembelian petty cash.
     const byPurchaseDate = await fetchAllPages<Record<string, unknown>>(() =>
       client
@@ -250,8 +254,7 @@ export async function fetchFinanceReportRange(params: {
 
     // Tabel pemasukan manual & petty cash boleh belum ada (mis. sebelum script
     // SQL dijalankan). Laporan tetap tampil dengan data lain.
-    // Pemasukan manual diambil sampai akhir periode agar saldo kumulatif QRIS &
-    // Tunai mencakup pemasukan sebelum periode; metrik bulanan tetap memfilter
+    // Pemasukan manual diambil sampai akhir periode; metrik bulanan memfilter
     // ulang berdasarkan rentang tanggal laporan.
     const incomesRes = await fetchAllPages<Record<string, unknown>>(() =>
       client

@@ -17,6 +17,20 @@ export interface OwnerReportEmailPettyCategoryItem {
   sharePercent: number;
 }
 
+export interface OwnerReportEmailOwnerAdvanceItem {
+  invoiceNumber: string;
+  supplierName: string;
+  purchaseDate: string;
+  totalCost: number;
+}
+
+export interface OwnerReportEmailOwnerAdvanceGroup {
+  payerName: string;
+  total: number;
+  count: number;
+  items: OwnerReportEmailOwnerAdvanceItem[];
+}
+
 export interface OwnerReportEmailPayload {
   yearMonth: string;
   monthLabel: string;
@@ -60,6 +74,9 @@ export interface OwnerReportEmailPayload {
     expenseByPaymentMethodTotal: number;
     outstandingPayableTotal: number;
     outstandingPayableCount: number;
+    unpaidOwnerAdvanceTotal: number;
+    unpaidOwnerAdvanceCount: number;
+    unpaidOwnerAdvancesByPayer: OwnerReportEmailOwnerAdvanceGroup[];
     cashMethodBalances: CashMethodEndingBalances;
     totalCashInflow: number;
     totalCashOutflow: number;
@@ -90,6 +107,8 @@ export interface SendOwnerReportEmailResult {
 }
 
 const MAX_BREAKDOWN_ITEMS = 12;
+export const MAX_OWNER_ADVANCE_GROUPS = 6;
+export const MAX_OWNER_ADVANCE_ITEMS = 5;
 
 /**
  * Susun payload ringkas analisa laporan bulanan dari metrik laporan yang sama
@@ -145,6 +164,21 @@ export function buildOwnerReportEmailPayload(params: {
       expenseByPaymentMethodTotal: metrics.expenseByPaymentMethodTotal,
       outstandingPayableTotal: metrics.outstandingPayableTotal,
       outstandingPayableCount: metrics.outstandingPayableCount,
+      unpaidOwnerAdvanceTotal: metrics.unpaidOwnerAdvanceTotal,
+      unpaidOwnerAdvanceCount: metrics.unpaidOwnerAdvanceCount,
+      unpaidOwnerAdvancesByPayer: metrics.unpaidOwnerAdvancesByPayer
+        .slice(0, MAX_OWNER_ADVANCE_GROUPS)
+        .map((group) => ({
+          payerName: group.payerName.trim().slice(0, 80) || 'Tanpa Nama',
+          total: group.total,
+          count: group.count,
+          items: group.items.slice(0, MAX_OWNER_ADVANCE_ITEMS).map((item) => ({
+            invoiceNumber: item.invoiceNumber.trim().slice(0, 60) || '-',
+            supplierName: item.supplierName.trim().slice(0, 80) || '-',
+            purchaseDate: item.purchaseDate,
+            totalCost: item.totalCost,
+          })),
+        })),
       cashMethodBalances: metrics.cashMethodBalances,
       totalCashInflow: metrics.totalCashInflow,
       totalCashOutflow: metrics.totalCashOutflow,

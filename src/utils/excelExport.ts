@@ -38,6 +38,7 @@ import {
   calculateFinanceDashboardMetrics,
   calculateFinanceGroundedValuation,
   calculateOutstandingPayablesAsOfEnd,
+  calculateUnpaidOwnerAdvancesAsOfEnd,
   computeSafeInventoryItemValuation,
   EXPENSE_PAYMENT_METHOD_ORDER,
   getFinanceIncomeCategory,
@@ -52,6 +53,7 @@ import {
   type CashMethodEndingBalances,
   type ExpenseMethodLabel,
   type FinancePeriodFilter,
+  type UnpaidOwnerAdvanceGroup,
 } from './financeAnalytics';
 import {
   calculateMonthlyPettyCashSummary,
@@ -770,6 +772,35 @@ export function buildPurchasingExcelData(params: {
   };
 }
 
+function buildOwnerAdvanceSheetRows(
+  groups: UnpaidOwnerAdvanceGroup[]
+): Array<Record<string, string | number>> {
+  return groups.flatMap((group) =>
+    group.items.map((item) => ({
+      'Pembayar / Penalang': group.payerName,
+      'No. Invoice': item.invoiceNumber,
+      Supplier: item.supplierName,
+      Kategori: item.categoryLabel,
+      'Tanggal Nota': formatDateTimeId(item.purchaseDate),
+      'Jatuh Tempo': item.dueDate || '-',
+      'Sumber Dana': item.fundingSourceLabel,
+      'Nominal Talangan (Rp)': item.totalCost,
+      Status: 'Belum Diganti (Belum Lunas)',
+      Catatan: item.notes || '-',
+    }))
+  );
+}
+
+function buildOwnerAdvanceSummaryRows(
+  groups: UnpaidOwnerAdvanceGroup[]
+): Array<Record<string, string | number>> {
+  return groups.map((group) => ({
+    Bagian: 'TALANGAN OWNER',
+    Keterangan: `${group.payerName} (${group.count} invoice) (Rp)`,
+    Nilai: group.total,
+  }));
+}
+
 // ============================================================================
 // 4B. KEUANGAN TERPADU (Laba Rugi, Pemasukan Otomatis & Non-Penjualan, Pembelian, Aset)
 // ============================================================================
@@ -834,8 +865,8 @@ export function buildFinanceExcelData(params: {
   );
 
   // Data penuh (bukan hanya rentang) diberikan agar metrik bisa memfilter sendiri
-  // periode sekaligus menghitung saldo kumulatif QRIS/Tunai dan tunggakan invoice
-  // bulan sebelumnya.
+  // periode sekaligus menghitung tunggakan invoice & talangan Owner bulan sebelumnya.
+  // Saldo QRIS/Tunai dihitung per periode terpilih (bukan kumulatif).
   const metrics = calculateFinanceDashboardMetrics({
     orders,
     purchases: nonPettyPurchases,
@@ -951,14 +982,20 @@ export function buildFinanceExcelData(params: {
       Keterangan: 'Jumlah Invoice Belum Lunas',
       Nilai: metrics.outstandingPayableCount,
     },
+    {
+      Bagian: 'TALANGAN OWNER',
+      Keterangan: 'Total Talangan Owner Belum Diganti (Rp)',
+      Nilai: metrics.unpaidOwnerAdvanceTotal,
+    },
+    {
+      Bagian: 'TALANGAN OWNER',
+      Keterangan: 'Jumlah Invoice Talangan Belum Diganti',
+      Nilai: metrics.unpaidOwnerAdvanceCount,
+    },
+    ...buildOwnerAdvanceSummaryRows(metrics.unpaidOwnerAdvancesByPayer),
     ...(['qris', 'cash'] as const).flatMap((key) => {
       const row = metrics.cashMethodBalances[key];
       return [
-        {
-          Bagian: 'SALDO AKHIR QRIS & TUNAI',
-          Keterangan: `${row.label} - Saldo Awal Periode (Rp)`,
-          Nilai: row.openingBalance,
-        },
         {
           Bagian: 'SALDO AKHIR QRIS & TUNAI',
           Keterangan: `${row.label} - Kas Masuk Periode (Rp)`,
@@ -1018,6 +1055,10 @@ export function buildFinanceExcelData(params: {
       { name: 'Pemasukan Non-Penjualan', rows: manualIncomeRows },
       { name: 'Pembelian & Pengeluaran', rows: purchaseSheet?.rows ?? [] },
       { name: 'Detail Item Pembelian', rows: detailSheet?.rows ?? [] },
+      {
+        name: 'Talangan Owner',
+        rows: buildOwnerAdvanceSheetRows(metrics.unpaidOwnerAdvancesByPayer),
+      },
     ],
     recordCount: filteredOrders.length + filteredIncomes.length + filteredPurchases.length,
     summaryText: `${filteredOrders.length} penjualan kasir, ${filteredIncomes.length} pemasukan non-penjualan, dan ${filteredPurchases.length} transaksi pembelian/pengeluaran`,
@@ -1192,7 +1233,11 @@ export interface MonthlyOwnerReportMetrics {
   // Tunggakan: seluruh invoice belum lunas sampai akhir periode (termasuk bulan sebelumnya)
   outstandingPayableTotal: number;
   outstandingPayableCount: number;
-  // Saldo akhir kumulatif QRIS & Tunai sampai akhir periode
+  // Talangan Owner belum diganti: invoice belum lunas yang ditandai dibayar oleh seseorang (`paid_by_name`)
+  unpaidOwnerAdvanceTotal: number;
+  unpaidOwnerAdvanceCount: number;
+  unpaidOwnerAdvancesByPayer: UnpaidOwnerAdvanceGroup[];
+  // Saldo akhir QRIS & Tunai bulan laporan (per bulan, bukan akumulasi lintas bulan)
   cashMethodBalances: CashMethodEndingBalances;
   // Arus Kas
   totalCashOutflow: number; // pembelian yang sudah dibayar + pettyCashExpenseTotal
@@ -1576,13 +1621,19 @@ export function buildMonthlyOwnerReportData(params: {
 
   // Tunggakan lintas bulan: semua invoice belum lunas sampai akhir bulan laporan.
   const periodEnd = new Date(`${endDate}T23:59:59.999`);
+  const periodEndOrNull = Number.isNaN(periodEnd.getTime()) ? null : periodEnd;
   const outstandingPayables = calculateOutstandingPayablesAsOfEnd({
     purchases,
     pettyCashTransactions,
-    end: Number.isNaN(periodEnd.getTime()) ? null : periodEnd,
+    end: periodEndOrNull,
+  });
+  const unpaidOwnerAdvances = calculateUnpaidOwnerAdvancesAsOfEnd({
+    purchases,
+    pettyCashTransactions,
+    end: periodEndOrNull,
   });
 
-  // Saldo akhir kumulatif QRIS & Tunai sampai akhir bulan laporan.
+  // Saldo akhir QRIS & Tunai bulan laporan (hanya transaksi bulan ini, bukan kumulatif).
   const cashMethodBalances = calculateCashMethodEndingBalances(
     { orders, purchases, financeIncomes, pettyCashTransactions },
     monthPeriodFilter
@@ -1698,6 +1749,9 @@ export function buildMonthlyOwnerReportData(params: {
     expenseByPaymentMethodTotal,
     outstandingPayableTotal: outstandingPayables.total,
     outstandingPayableCount: outstandingPayables.count,
+    unpaidOwnerAdvanceTotal: unpaidOwnerAdvances.total,
+    unpaidOwnerAdvanceCount: unpaidOwnerAdvances.count,
+    unpaidOwnerAdvancesByPayer: unpaidOwnerAdvances.byPayer,
     cashMethodBalances,
     totalCashOutflow,
     estimatedNetCashFlow,
@@ -1764,6 +1818,9 @@ export function buildMonthlyOwnerReportData(params: {
     { Bagian: 'PENGELUARAN PER METODE BAYAR', Keterangan: 'TOTAL SUDAH DIBAYAR (Rp)', Nilai: expenseByPaymentMethodTotal },
     { Bagian: 'TUNGGAKAN', Keterangan: 'Tunggakan Belum Dibayar s/d Akhir Periode (termasuk bulan sebelumnya) (Rp)', Nilai: outstandingPayables.total },
     { Bagian: 'TUNGGAKAN', Keterangan: 'Jumlah Invoice Belum Lunas', Nilai: outstandingPayables.count },
+    { Bagian: 'TALANGAN OWNER', Keterangan: 'Total Talangan Owner Belum Diganti (Rp)', Nilai: unpaidOwnerAdvances.total },
+    { Bagian: 'TALANGAN OWNER', Keterangan: 'Jumlah Invoice Talangan Belum Diganti', Nilai: unpaidOwnerAdvances.count },
+    ...buildOwnerAdvanceSummaryRows(unpaidOwnerAdvances.byPayer),
     { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Jumlah Transaksi Pembelian & Pengeluaran', Nilai: monthPurchases.length },
     { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Bahan Baku (Rp)', Nilai: rawMaterialPurchaseNet },
     { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Kemasan & Perlengkapan (Rp)', Nilai: packagingPurchaseNet },
@@ -1787,11 +1844,6 @@ export function buildMonthlyOwnerReportData(params: {
     ...(['qris', 'cash'] as const).flatMap((key) => {
       const row = cashMethodBalances[key];
       return [
-        {
-          Bagian: 'SALDO AKHIR QRIS & TUNAI',
-          Keterangan: `${row.label} - Saldo Awal Periode (Rp)`,
-          Nilai: row.openingBalance,
-        },
         {
           Bagian: 'SALDO AKHIR QRIS & TUNAI',
           Keterangan: `${row.label} - Kas Masuk Periode (Rp)`,
@@ -1898,6 +1950,7 @@ export function buildMonthlyOwnerReportData(params: {
       { name: 'Rincian Pembelian', rows: purchaseRows },
       { name: 'Laporan Stok & Opname', rows: stockRows },
       { name: 'Jatah Karyawan', rows: allowanceRows },
+      { name: 'Talangan Owner', rows: buildOwnerAdvanceSheetRows(unpaidOwnerAdvances.byPayer) },
     ],
     recordCount:
       completedOrders.length +

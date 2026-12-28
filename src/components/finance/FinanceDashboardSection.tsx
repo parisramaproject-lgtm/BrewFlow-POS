@@ -20,7 +20,7 @@ import {
   type FinanceDashboardMetrics,
   type FinancePeriodPreset,
 } from '../../utils/financeAnalytics';
-import { formatRupiah } from '../../utils/format';
+import { formatRupiah, formatShortDate } from '../../utils/format';
 
 interface FinanceDashboardSectionProps {
   metrics: FinanceDashboardMetrics;
@@ -842,6 +842,86 @@ export function FinanceDashboardSection({
         </section>
       </div>
 
+      {/* Row 4B: Talangan Owner Belum Diganti */}
+      <section
+        data-testid="finance-unpaid-owner-advances"
+        aria-label="Talangan Owner Belum Diganti"
+        className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB]/45 p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#FDE68A] pb-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1A2E26]">Talangan Owner Belum Diganti</h3>
+            <p className="mt-0.5 text-xs text-[#6B7280]">
+              Pengeluaran berstatus &quot;Belum Dibayar&quot; yang ditandai dibayarkan oleh seseorang
+              (kolom Dibayarkan Oleh). Dana pribadi yang ditalangi wajib diganti ke pihak tersebut.
+            </p>
+          </div>
+          <Wallet className="h-4 w-4 shrink-0 text-[#B45309]" />
+        </div>
+
+        <div className="mt-4">
+          <p
+            data-testid="finance-unpaid-owner-advance-total"
+            className="text-2xl font-bold text-[#B45309] tabular-nums"
+          >
+            {formatRupiah(metrics.unpaidOwnerAdvanceTotal)}
+          </p>
+          <p className="mt-1 text-xs text-[#6B7280] tabular-nums">
+            {metrics.unpaidOwnerAdvanceCount} invoice belum diganti ·{' '}
+            {metrics.unpaidOwnerAdvancesByPayer.length} pihak
+          </p>
+        </div>
+
+        {metrics.unpaidOwnerAdvancesByPayer.length === 0 ? (
+          <p className="mt-4 rounded-xl border border-dashed border-[#FDE68A] bg-white/70 px-3.5 py-3 text-xs text-[#6B7280]">
+            Tidak ada talangan Owner yang belum diganti pada periode ini.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {metrics.unpaidOwnerAdvancesByPayer.map((group) => (
+              <div
+                key={group.payerName}
+                data-testid={`finance-owner-advance-${group.payerName}`}
+                className="rounded-xl border border-[#FDE68A] bg-white/80 p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1A2E26]">{group.payerName}</span>
+                  <span className="text-xs font-semibold text-[#B45309] tabular-nums">
+                    {formatRupiah(group.total)}{' '}
+                    <span className="font-normal text-[#6B7280]">({group.count} invoice)</span>
+                  </span>
+                </div>
+                <ul className="mt-2 divide-y divide-[#FEF3C7] text-[11px] text-[#4B5563]">
+                  {group.items.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 py-1.5"
+                    >
+                      <span className="min-w-0">
+                        <span className="font-mono font-semibold text-[#1A2E26]">
+                          {item.invoiceNumber}
+                        </span>{' '}
+                        · {item.supplierName} · {item.categoryLabel} ·{' '}
+                        {formatShortDate(item.purchaseDate)}
+                        {item.dueDate ? ` · Tempo ${item.dueDate}` : ''}
+                      </span>
+                      <span className="shrink-0 font-semibold text-[#1A2E26] tabular-nums">
+                        {formatRupiah(item.totalCost)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-4 rounded-xl border border-[#F59E0B]/35 bg-white/70 px-3.5 py-2.5 text-[11px] text-[#92400E]">
+          Talangan ini juga masih tercatat dalam Tunggakan Belum Dibayar sampai statusnya diubah
+          menjadi Sudah Dibayar. Tidak dijumlahkan ke total pengeluaran sudah dibayar.
+        </div>
+      </section>
+
       {/* Row 5: Saldo Akhir QRIS & Tunai */}
       <section
         data-testid="finance-cash-method-balances"
@@ -850,10 +930,13 @@ export function FinanceDashboardSection({
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3">
           <div>
-            <h3 className="text-sm font-semibold text-[#1A2E26]">Saldo Akhir QRIS &amp; Tunai</h3>
+            <h3 className="text-sm font-semibold text-[#1A2E26]">
+              Saldo Akhir QRIS &amp; Tunai (Per Periode)
+            </h3>
             <p className="mt-0.5 text-xs text-[#6B7280]">
-              Akumulasi kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah
-              dibayar per metode sampai akhir periode. Tunai termasuk petty cash.
+              Kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah dibayar per
+              metode pada periode terpilih saja. Dihitung per periode/bulan, bukan akumulasi saldo
+              bulan sebelumnya. Tunai termasuk petty cash.
             </p>
           </div>
           <Wallet className="h-4 w-4 shrink-0 text-[#109A58]" />
@@ -879,12 +962,6 @@ export function FinanceDashboardSection({
               </div>
               <dl className="mt-3 space-y-1.5 text-[11px] text-[#4B5563]">
                 <div className="flex justify-between gap-2">
-                  <dt>Saldo Awal Periode</dt>
-                  <dd className="font-semibold tabular-nums text-[#1A2E26]">
-                    {formatRupiah(row.openingBalance)}
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-2">
                   <dt>Kas Masuk Periode</dt>
                   <dd className="font-semibold tabular-nums text-[#109A58]">
                     +{formatRupiah(row.periodInflow)}
@@ -897,7 +974,7 @@ export function FinanceDashboardSection({
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2 border-t border-dashed border-[#E5E7EB] pt-1.5">
-                  <dt className="font-semibold text-[#1A2E26]">Saldo Akhir</dt>
+                  <dt className="font-semibold text-[#1A2E26]">Saldo Akhir Periode</dt>
                   <dd className="font-bold tabular-nums text-[#1A2E26]">
                     {formatRupiah(row.endingBalance)}
                   </dd>

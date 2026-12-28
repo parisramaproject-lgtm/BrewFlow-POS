@@ -1,6 +1,7 @@
 import type {
   EmployeeAllowanceLog,
   ExpenseCategoryId,
+  ExpenseFundingSource,
   ExpensePaymentMethod,
   ExpensePaymentStatus,
   FinanceIncomeCategoryId,
@@ -14,7 +15,11 @@ import type {
   PurchaseRecord,
 } from '../types';
 import { getExpenseCategory, getExpenseCategoryLabel } from './expenseCategories';
-import { resolvePurchasePaymentStatus } from './expenseTempo';
+import {
+  getFundingSourceLabel,
+  resolvePurchasePaymentSource,
+  resolvePurchasePaymentStatus,
+} from './expenseTempo';
 import { resolvePettyCashApprovalStatus } from './pettyCash';
 import { resolveOrderItemUnitHpp } from './posCalculations';
 import {
@@ -145,8 +150,8 @@ export function isTimestampInFinancePeriod(iso: string, filter: FinancePeriodFil
 }
 
 /**
- * Batas awal/akhir periode lokal untuk perhitungan saldo kumulatif & tunggakan.
- * `null` berarti tanpa batas (preset `all`).
+ * Batas awal/akhir periode lokal untuk perhitungan saldo kas periode, tunggakan,
+ * dan talangan Owner. `null` berarti tanpa batas (preset `all`).
  */
 export function resolveFinancePeriodBounds(
   filter: FinancePeriodFilter,
@@ -295,12 +300,11 @@ export function createEmptyExpenseByPaymentMethod(): Record<ExpenseMethodLabel, 
 export interface CashMethodBalanceRow {
   method: 'qris' | 'cash';
   label: 'QRIS' | 'Tunai';
-  openingBalance: number;
+  /** Kas masuk metode ini pada periode terpilih (per bulan, tanpa saldo awal bulan sebelumnya). */
   periodInflow: number;
   periodOutflow: number;
   periodNetFlow: number;
-  cumulativeInflow: number;
-  cumulativeOutflow: number;
+  /** Sisa kas periode = periodInflow - periodOutflow (bukan akumulasi lintas bulan). */
   endingBalance: number;
 }
 
@@ -409,7 +413,12 @@ export interface FinanceDashboardMetrics {
   expenseByPaymentMethod: Record<ExpenseMethodLabel, number>;
   expenseByPaymentMethodTotal: number;
 
-  // Saldo akhir kumulatif QRIS & Tunai sampai akhir periode
+  /** Talangan Owner/pihak lain yang belum diganti: pembelian belum lunas dengan `paid_by_name` terisi. */
+  unpaidOwnerAdvanceTotal: number;
+  unpaidOwnerAdvanceCount: number;
+  unpaidOwnerAdvancesByPayer: UnpaidOwnerAdvanceGroup[];
+
+  // Saldo akhir QRIS & Tunai untuk periode terpilih (per bulan, bukan akumulasi lintas bulan)
   cashMethodBalances: CashMethodEndingBalances;
 
   // Laba Rugi & Arus Kas
@@ -630,7 +639,7 @@ export function calculateFinanceGroundedValuation(
  * kali: laporan memakai ringkasan petty cash (sama seperti Laporan Bulanan).
  */
 export function buildPettyCashReferenceSet(
-  pettyCashTransactions: PettyCashTransaction[]
+  pettyCashTransactions: Array<Pick<PettyCashTransaction, 'reference_number'>>
 ): Set<string> {
   return new Set(
     pettyCashTransactions
@@ -761,12 +770,134 @@ export function calculateOutstandingPayablesAsOfEnd(params: {
   return { total, count };
 }
 
+export interface UnpaidOwnerAdvanceItem {
+  id: string;
+  invoiceNumber: string;
+  supplierName: string;
+  categoryLabel: string;
+  purchaseDate: string;
+  dueDate?: string;
+  totalCost: number;
+  fundingSource: ExpenseFundingSource;
+  fundingSourceLabel: string;
+  notes?: string;
+}
+
+export interface UnpaidOwnerAdvanceGroup {
+  payerName: string;
+  total: number;
+  count: number;
+  items: UnpaidOwnerAdvanceItem[];
+}
+
+export interface UnpaidOwnerAdvancesSummary {
+  total: number;
+  count: number;
+  payerCount: number;
+  byPayer: UnpaidOwnerAdvanceGroup[];
+}
+
+export type UnpaidOwnerAdvancePurchaseInput = Pick<
+  PurchaseRecord,
+  | 'id'
+  | 'expense_category'
+  | 'supplier_name'
+  | 'invoice_number'
+  | 'total_cost'
+  | 'payment_status'
+  | 'paid_at'
+  | 'purchase_date'
+  | 'paid_by_name'
+  | 'due_date'
+  | 'payment_source'
+  | 'notes'
+>;
+
 /**
- * Saldo akhir kumulatif QRIS & Tunai sampai akhir periode:
- * akumulasi pemasukan metode (POS selesai + pemasukan manual, termasuk modal)
+ * Talangan Owner/pihak lain yang belum diganti sampai akhir periode:
+ * pembelian berstatus belum lunas (termasuk yang baru dibayar setelah akhir periode)
+ * yang ditandai dibayarkan oleh seseorang (`paid_by_name` terisi).
+ * Pembelian yang sudah lunas tidak dihitung; pembelian hasil konfirmasi petty cash
+ * dikecualikan agar tidak dobel dengan ringkasan petty cash.
+ */
+export function calculateUnpaidOwnerAdvancesAsOfEnd(params: {
+  purchases: UnpaidOwnerAdvancePurchaseInput[];
+  pettyCashTransactions: Array<Pick<PettyCashTransaction, 'reference_number'>>;
+  end: Date | null;
+}): UnpaidOwnerAdvancesSummary {
+  const { purchases, pettyCashTransactions, end } = params;
+  const pettyCashRefSet = buildPettyCashReferenceSet(pettyCashTransactions);
+  const endMs = end ? end.getTime() : null;
+  const groups = new Map<string, UnpaidOwnerAdvanceGroup>();
+  let total = 0;
+  let count = 0;
+
+  for (const purchase of purchases) {
+    const refKey = (purchase.invoice_number ?? '').trim().toUpperCase();
+    if (refKey && pettyCashRefSet.has(refKey)) continue;
+    const purchaseMs = new Date(purchase.purchase_date).getTime();
+    if (endMs !== null && (Number.isNaN(purchaseMs) || purchaseMs > endMs)) continue;
+
+    const payerName = String(purchase.paid_by_name ?? '')
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (!payerName) continue;
+
+    let isUnpaid = resolvePurchasePaymentStatus(purchase) === 'unpaid';
+    if (!isUnpaid && endMs !== null && purchase.paid_at) {
+      const paidMs = new Date(purchase.paid_at).getTime();
+      if (!Number.isNaN(paidMs) && paidMs > endMs) isUnpaid = true;
+    }
+    if (!isUnpaid) continue;
+
+    const cost = Math.max(0, Math.round(Number(purchase.total_cost) || 0));
+    const source = resolvePurchasePaymentSource(purchase);
+    const item: UnpaidOwnerAdvanceItem = {
+      id: purchase.id,
+      invoiceNumber: (purchase.invoice_number ?? '').trim() || '-',
+      supplierName: (purchase.supplier_name ?? '').trim() || '-',
+      categoryLabel: getExpenseCategoryLabel(purchase.expense_category),
+      purchaseDate: purchase.purchase_date,
+      dueDate: purchase.due_date,
+      totalCost: cost,
+      fundingSource: source,
+      fundingSourceLabel: getFundingSourceLabel(source),
+      notes: purchase.notes?.trim() || undefined,
+    };
+
+    const groupKey = payerName.toUpperCase();
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = { payerName, total: 0, count: 0, items: [] };
+      groups.set(groupKey, group);
+    }
+    group.total += cost;
+    group.count += 1;
+    group.items.push(item);
+    total += cost;
+    count += 1;
+  }
+
+  const byPayer = Array.from(groups.values())
+    .map((group) => ({
+      ...group,
+      items: [...group.items].sort((a, b) => {
+        const ta = new Date(a.purchaseDate).getTime();
+        const tb = new Date(b.purchaseDate).getTime();
+        return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+      }),
+    }))
+    .sort((a, b) => b.total - a.total || a.payerName.localeCompare(b.payerName, 'id'));
+
+  return { total, count, payerCount: byPayer.length, byPayer };
+}
+
+/**
+ * Saldo akhir QRIS & Tunai untuk periode terpilih (per bulan, bukan akumulasi
+ * lintas bulan): kas masuk metode (POS selesai + pemasukan manual termasuk modal)
  * dikurangi pengeluaran sudah dibayar metode tersebut (pembelian QRIS/Tunai
- * + petty cash non-ditolak untuk Tunai) sejak data tersedia.
- * Saldo awal periode = arus kumulatif sebelum awal periode.
+ * + petty cash non-ditolak untuk Tunai) HANYA di dalam periode terpilih.
+ * Tidak ada saldo awal yang dibawa dari bulan-bulan sebelumnya.
  */
 export function calculateCashMethodEndingBalances(
   ledger: CashBalanceLedgerInputs,
@@ -853,34 +984,26 @@ export function calculateCashMethodEndingBalances(
   }
 
   const buildRow = (method: 'qris' | 'cash', label: 'QRIS' | 'Tunai'): CashMethodBalanceRow => {
-    let cumulativeInOut = 0;
-    let cumulativeOut = 0;
     let periodIn = 0;
     let periodOut = 0;
     for (const flow of flows) {
       if (flow.method !== method) continue;
+      if (startMs !== null && flow.time < startMs) continue;
       if (endMs !== null && flow.time > endMs) continue;
-      const inPeriod =
-        (startMs === null || flow.time >= startMs) && (endMs === null || flow.time <= endMs);
       if (flow.kind === 'in') {
-        cumulativeInOut += flow.amount;
-        if (inPeriod) periodIn += flow.amount;
+        periodIn += flow.amount;
       } else {
-        cumulativeOut += flow.amount;
-        if (inPeriod) periodOut += flow.amount;
+        periodOut += flow.amount;
       }
     }
-    const openingBalance = cumulativeInOut - periodIn - (cumulativeOut - periodOut);
+    const periodNetFlow = periodIn - periodOut;
     return {
       method,
       label,
-      openingBalance,
       periodInflow: periodIn,
       periodOutflow: periodOut,
-      periodNetFlow: periodIn - periodOut,
-      cumulativeInflow: cumulativeInOut,
-      cumulativeOutflow: cumulativeOut,
-      endingBalance: cumulativeInOut - cumulativeOut,
+      periodNetFlow,
+      endingBalance: periodNetFlow,
     };
   };
 
@@ -1132,7 +1255,14 @@ export function calculateFinanceDashboardMetrics(params: {
   });
   const expenseByPaymentMethodTotal = sumExpensesByPaymentMethod(expenseByPaymentMethod);
 
-  // Saldo akhir kumulatif QRIS & Tunai sampai akhir periode.
+  // Talangan Owner/pihak lain yang belum diganti sampai akhir periode.
+  const unpaidOwnerAdvances = calculateUnpaidOwnerAdvancesAsOfEnd({
+    purchases: params.purchases,
+    pettyCashTransactions,
+    end: periodBounds.end,
+  });
+
+  // Saldo akhir QRIS & Tunai untuk periode terpilih (per bulan, bukan kumulatif).
   const cashMethodBalances = calculateCashMethodEndingBalances(
     {
       orders: params.orders,
@@ -1218,6 +1348,9 @@ export function calculateFinanceDashboardMetrics(params: {
     cafeProfit,
     expenseByPaymentMethod,
     expenseByPaymentMethodTotal,
+    unpaidOwnerAdvanceTotal: unpaidOwnerAdvances.total,
+    unpaidOwnerAdvanceCount: unpaidOwnerAdvances.count,
+    unpaidOwnerAdvancesByPayer: unpaidOwnerAdvances.byPayer,
     cashMethodBalances,
     operatingNetProfit,
     netCashFlow,

@@ -14,6 +14,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const YEAR_MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MAX_BODY_BYTES = 32768;
 const MAX_BREAKDOWN_ITEMS = 12;
+const MAX_OWNER_ADVANCE_GROUPS = 6;
+const MAX_OWNER_ADVANCE_ITEMS = 5;
 
 export interface ReportExpenseBreakdownItem {
   label: string;
@@ -29,13 +31,24 @@ export interface ReportPettyCashCategoryItem {
 
 export interface ReportCashMethodBalance {
   label: string;
-  openingBalance: number;
   periodInflow: number;
   periodOutflow: number;
   periodNetFlow: number;
-  cumulativeInflow: number;
-  cumulativeOutflow: number;
   endingBalance: number;
+}
+
+export interface ReportOwnerAdvanceItem {
+  invoiceNumber: string;
+  supplierName: string;
+  purchaseDate: string;
+  totalCost: number;
+}
+
+export interface ReportOwnerAdvanceGroup {
+  payerName: string;
+  total: number;
+  count: number;
+  items: ReportOwnerAdvanceItem[];
 }
 
 const REPORT_EXPENSE_PAYMENT_METHOD_LABELS = [
@@ -87,6 +100,9 @@ export interface NormalizedReportEmailData {
   expenseByPaymentMethodTotal: number;
   outstandingPayableTotal: number;
   outstandingPayableCount: number;
+  unpaidOwnerAdvanceTotal: number;
+  unpaidOwnerAdvanceCount: number;
+  unpaidOwnerAdvancesByPayer: ReportOwnerAdvanceGroup[];
   cashMethodBalances: {
     qris: ReportCashMethodBalance;
     cash: ReportCashMethodBalance;
@@ -160,15 +176,20 @@ function parseCashMethodBalanceRow(
 ): ReportCashMethodBalance {
   const row =
     raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const periodInflow = roundRupiah(row.periodInflow);
+  const periodOutflow = roundRupiah(row.periodOutflow);
+  const periodNetFlow = hasProvidedNumber(row.periodNetFlow)
+    ? roundRupiah(row.periodNetFlow)
+    : periodInflow - periodOutflow;
+  const endingBalance = hasProvidedNumber(row.endingBalance)
+    ? roundRupiah(row.endingBalance)
+    : periodNetFlow;
   return {
     label: cleanText(row.label, 20, fallbackLabel) || fallbackLabel,
-    openingBalance: roundRupiah(row.openingBalance),
-    periodInflow: roundRupiah(row.periodInflow),
-    periodOutflow: roundRupiah(row.periodOutflow),
-    periodNetFlow: roundRupiah(row.periodNetFlow),
-    cumulativeInflow: roundRupiah(row.cumulativeInflow),
-    cumulativeOutflow: roundRupiah(row.cumulativeOutflow),
-    endingBalance: roundRupiah(row.endingBalance),
+    periodInflow,
+    periodOutflow,
+    periodNetFlow,
+    endingBalance,
   };
 }
 
@@ -251,6 +272,37 @@ export function parseOwnerReportEmailPayload(
     cash: parseCashMethodBalanceRow(cashBalancesRaw.cash, 'Tunai'),
   };
 
+  const ownerAdvanceGroupsRaw = Array.isArray(metrics.unpaidOwnerAdvancesByPayer)
+    ? metrics.unpaidOwnerAdvancesByPayer
+    : [];
+  const unpaidOwnerAdvancesByPayer: ReportOwnerAdvanceGroup[] = ownerAdvanceGroupsRaw
+    .filter((group): group is Record<string, unknown> => Boolean(group) && typeof group === 'object')
+    .slice(0, MAX_OWNER_ADVANCE_GROUPS)
+    .map((group) => {
+      const itemsRaw = Array.isArray(group.items) ? group.items : [];
+      const items: ReportOwnerAdvanceItem[] = itemsRaw
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .slice(0, MAX_OWNER_ADVANCE_ITEMS)
+        .map((item) => ({
+          invoiceNumber: cleanText(item.invoiceNumber, 60, '-'),
+          supplierName: cleanText(item.supplierName, 80, '-'),
+          purchaseDate: cleanText(item.purchaseDate, 40, ''),
+          totalCost: roundRupiah(item.totalCost),
+        }));
+      return {
+        payerName: cleanText(group.payerName, 80, 'Tanpa Nama'),
+        total: roundRupiah(group.total),
+        count: Math.max(0, Math.round(toFiniteNumber(group.count))),
+        items,
+      };
+    });
+  const unpaidOwnerAdvanceTotal = hasProvidedNumber(metrics.unpaidOwnerAdvanceTotal)
+    ? roundRupiah(metrics.unpaidOwnerAdvanceTotal)
+    : unpaidOwnerAdvancesByPayer.reduce((sum, group) => sum + group.total, 0);
+  const unpaidOwnerAdvanceCount = hasProvidedNumber(metrics.unpaidOwnerAdvanceCount)
+    ? Math.max(0, Math.round(toFiniteNumber(metrics.unpaidOwnerAdvanceCount)))
+    : unpaidOwnerAdvancesByPayer.reduce((sum, group) => sum + group.count, 0);
+
   return {
     yearMonth,
     monthLabel: cleanText(root.monthLabel, 60, formatFallbackMonthLabel(yearMonth)),
@@ -296,6 +348,9 @@ export function parseOwnerReportEmailPayload(
       0,
       Math.round(toFiniteNumber(metrics.outstandingPayableCount))
     ),
+    unpaidOwnerAdvanceTotal,
+    unpaidOwnerAdvanceCount,
+    unpaidOwnerAdvancesByPayer,
     cashMethodBalances,
     totalCashInflow: roundRupiah(metrics.totalCashInflow),
     totalCashOutflow: roundRupiah(metrics.totalCashOutflow),
@@ -445,10 +500,24 @@ export function buildReportEmailContent(
     `- Tunggakan s/d Akhir Periode: ${formatReportRupiah(data.outstandingPayableTotal)} (${data.outstandingPayableCount} invoice, termasuk bulan sebelumnya)`,
     '- Tunggakan tidak dijumlahkan ke total sudah dibayar per metode.',
     '',
-    'SALDO AKHIR QRIS & TUNAI:',
+    'TALANGAN OWNER BELUM DIGANTI:',
+    `- Total Talangan Belum Diganti: ${formatReportRupiah(data.unpaidOwnerAdvanceTotal)} (${data.unpaidOwnerAdvanceCount} invoice)`,
+    ...(data.unpaidOwnerAdvancesByPayer.length === 0
+      ? ['- Tidak ada talangan Owner yang belum diganti.']
+      : data.unpaidOwnerAdvancesByPayer.flatMap((group) => [
+          `- ${group.payerName}: ${formatReportRupiah(group.total)} (${group.count} invoice)`,
+          ...group.items.map(
+            (item) =>
+              `  • ${item.invoiceNumber} · ${item.supplierName}${item.purchaseDate ? ` · ${item.purchaseDate.slice(0, 10)}` : ''} · ${formatReportRupiah(item.totalCost)}`
+          ),
+        ])),
+    '- Talangan juga tercatat dalam Tunggakan sampai statusnya diubah menjadi Sudah Dibayar; tidak dijumlahkan ke total sudah dibayar per metode.',
+    '',
+    'SALDO AKHIR QRIS & TUNAI (PER PERIODE/BULAN):',
     ...([data.cashMethodBalances.qris, data.cashMethodBalances.cash] as const).flatMap((row) => [
-      `- ${row.label}: Saldo Awal ${formatReportRupiah(row.openingBalance)} + Masuk ${formatReportRupiah(row.periodInflow)} - Keluar ${formatReportRupiah(row.periodOutflow)} = SALDO AKHIR ${formatReportRupiah(row.endingBalance)}`,
+      `- ${row.label}: Masuk ${formatReportRupiah(row.periodInflow)} - Keluar ${formatReportRupiah(row.periodOutflow)} = SALDO AKHIR ${formatReportRupiah(row.endingBalance)}`,
     ]),
+    '- Saldo dihitung dari transaksi periode/bulan ini saja (bukan akumulasi bulan sebelumnya).',
     '',
     `Dikirim oleh: ${data.senderName} melalui BrewFlow POS pada ${generatedAtLabel} WIB.`,
     'Detail lengkap (Excel/CSV) dapat diunduh dari menu Laporan Bulanan Store di aplikasi.',
@@ -500,6 +569,31 @@ export function buildReportEmailContent(
         </table>
       </div>`
     : '';
+
+  const ownerAdvanceHtml = data.unpaidOwnerAdvancesByPayer.length
+    ? data.unpaidOwnerAdvancesByPayer
+        .map(
+          (group) => `<div style="margin-top:8px;padding:10px 12px;background:#FFFFFF;border:1px solid #FDE68A;border-radius:8px;">
+            <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;color:#1A2E26;">
+              <span>${escapeHtml(group.payerName)} (${group.count} invoice)</span>
+              <span style="color:#B45309;">${escapeHtml(formatReportRupiah(group.total))}</span>
+            </div>
+            ${
+              group.items.length
+                ? `<ul style="margin:6px 0 0;padding-left:16px;font-size:11px;color:#4B5563;line-height:1.6;">${group.items
+                    .map(
+                      (item) =>
+                        `<li>${escapeHtml(item.invoiceNumber)} · ${escapeHtml(item.supplierName)}${
+                          item.purchaseDate ? ` · ${escapeHtml(item.purchaseDate.slice(0, 10))}` : ''
+                        } · <strong>${escapeHtml(formatReportRupiah(item.totalCost))}</strong></li>`
+                    )
+                    .join('')}</ul>`
+                : ''
+            }
+          </div>`
+        )
+        .join('')
+    : `<p style="margin:8px 0 0;font-size:12px;color:#6B7280;">Tidak ada talangan Owner yang belum diganti sampai akhir periode.</p>`;
 
   const html = `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#F4F6F5;padding:24px;color:#1A2E26;">
@@ -579,15 +673,28 @@ export function buildReportEmailContent(
           </p>
         </div>
 
+        <div style="margin-top:14px;padding:12px 14px;border:1px solid #FDE68A;background:#FFFBEB;border-radius:10px;">
+          <p style="margin:0;font-size:13px;font-weight:700;color:#1A2E26;">Talangan Owner Belum Diganti</p>
+          <p style="margin:4px 0 0;font-size:12px;color:#4B5563;line-height:1.6;">
+            Total <strong>${escapeHtml(formatReportRupiah(data.unpaidOwnerAdvanceTotal))}</strong> (${data.unpaidOwnerAdvanceCount} invoice) — pengeluaran &quot;Belum Dibayar&quot; yang ditandai dibayarkan oleh seseorang dan belum diganti.
+          </p>
+          ${ownerAdvanceHtml}
+          <p style="margin:8px 0 0;font-size:11px;color:#92400E;">
+            Talangan juga tercatat dalam Tunggakan sampai statusnya diubah menjadi Sudah Dibayar; tidak dijumlahkan ke total sudah dibayar per metode.
+          </p>
+        </div>
+
         <div style="margin-top:14px;padding:12px 14px;border:1px solid #E5E7EB;background:#F9FAFB;border-radius:10px;">
-          <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#1A2E26;">Saldo Akhir QRIS &amp; Tunai</p>
+          <p style="margin:0 0 2px;font-size:13px;font-weight:700;color:#1A2E26;">Saldo Akhir QRIS &amp; Tunai (Per Periode/Bulan)</p>
+          <p style="margin:0 0 8px;font-size:11px;color:#6B7280;">
+            Dihitung dari transaksi periode/bulan ini saja (bukan akumulasi bulan sebelumnya). Tunai termasuk petty cash.
+          </p>
           <table style="width:100%;border-collapse:collapse;font-size:12px;">
             <thead>
               <tr style="color:#6B7280;font-size:11px;">
                 <th style="padding:4px 8px 4px 0;text-align:left;">Metode</th>
-                <th style="padding:4px 8px;text-align:right;">Saldo Awal</th>
-                <th style="padding:4px 8px;text-align:right;">Masuk</th>
-                <th style="padding:4px 8px;text-align:right;">Keluar</th>
+                <th style="padding:4px 8px;text-align:right;">Kas Masuk</th>
+                <th style="padding:4px 8px;text-align:right;">Kas Keluar</th>
                 <th style="padding:4px 0 4px 8px;text-align:right;">Saldo Akhir</th>
               </tr>
             </thead>
@@ -596,7 +703,6 @@ export function buildReportEmailContent(
                 .map(
                   (row) => `<tr>
                     <td style="padding:4px 8px 4px 0;font-weight:600;color:#1A2E26;">${escapeHtml(row.label)}</td>
-                    <td style="padding:4px 8px;text-align:right;color:#4B5563;">${escapeHtml(formatReportRupiah(row.openingBalance))}</td>
                     <td style="padding:4px 8px;text-align:right;color:#109A58;">+${escapeHtml(formatReportRupiah(row.periodInflow))}</td>
                     <td style="padding:4px 8px;text-align:right;color:#DC2626;">-${escapeHtml(formatReportRupiah(row.periodOutflow))}</td>
                     <td style="padding:4px 0 4px 8px;text-align:right;font-weight:700;color:${row.endingBalance < 0 ? '#DC2626' : '#109A58'};">${escapeHtml(formatReportRupiah(row.endingBalance))}</td>

@@ -908,16 +908,140 @@ test('keuntungan kafe, pengeluaran per metode bayar, tunggakan lintas bulan, dan
   assert.equal(m.outstandingPayableTotal, 70000);
   assert.equal(m.outstandingPayableCount, 2);
 
-  // Saldo akhir kumulatif: QRIS 200.000 + 100.000 - 60.000 = 240.000
-  assert.equal(m.cashMethodBalances.qris.openingBalance, 200000);
+  // Saldo akhir dihitung per bulan (bukan kumulatif): hanya transaksi November.
+  // QRIS: masuk 100.000 (order Nov) - keluar 60.000 (pembelian QRIS Nov) = 40.000.
+  // Order QRIS Oktober 200.000 tidak ikut dihitung.
   assert.equal(m.cashMethodBalances.qris.periodInflow, 100000);
   assert.equal(m.cashMethodBalances.qris.periodOutflow, 60000);
-  assert.equal(m.cashMethodBalances.qris.endingBalance, 240000);
-  // Tunai: saldo awal -30.000 (pembelian kas Oktober), masuk 50.000 + 20.000, keluar 25.000 + 12.000
-  assert.equal(m.cashMethodBalances.cash.openingBalance, -30000);
+  assert.equal(m.cashMethodBalances.qris.periodNetFlow, 40000);
+  assert.equal(m.cashMethodBalances.qris.endingBalance, 40000);
+  // Tunai: masuk 50.000 (order) + 20.000 (manual) = 70.000;
+  // keluar 25.000 (utilitas) + 12.000 (petty cash) = 37.000. Pembelian kas Oktober 30.000 tidak ikut.
   assert.equal(m.cashMethodBalances.cash.periodInflow, 70000);
   assert.equal(m.cashMethodBalances.cash.periodOutflow, 37000);
-  assert.equal(m.cashMethodBalances.cash.endingBalance, 3000);
+  assert.equal(m.cashMethodBalances.cash.endingBalance, 33000);
+  // Tidak ada saldo awal kumulatif yang dibawa dari bulan sebelumnya.
+  assert.equal('openingBalance' in m.cashMethodBalances.qris, false);
+  assert.equal('openingBalance' in m.cashMethodBalances.cash, false);
+  // Tanpa paid_by_name, tidak ada talangan Owner yang terdeteksi.
+  assert.equal(m.unpaidOwnerAdvanceTotal, 0);
+  assert.equal(m.unpaidOwnerAdvanceCount, 0);
+});
+
+test('talangan Owner: pembelian belum lunas dengan paid_by_name dikelompokkan per pembayar sampai akhir periode', () => {
+  const localIso = (y: number, mZeroBased: number, d: number, h = 10) =>
+    new Date(y, mZeroBased, d, h, 0, 0).toISOString();
+  const base = SAMPLE_PURCHASES[0];
+  const purchases: PurchaseRecord[] = [
+    {
+      ...base,
+      id: 'adv-1',
+      invoice_number: 'INV-ADV-1',
+      supplier_name: 'Supplier A',
+      total_cost: 120000,
+      payment_status: 'unpaid',
+      payment_source: 'dana_talang',
+      paid_by_name: 'Ipan Maulana',
+      purchase_date: localIso(2026, 9, 20),
+    },
+    {
+      ...base,
+      id: 'adv-2',
+      invoice_number: 'INV-ADV-2',
+      supplier_name: 'Supplier B',
+      total_cost: 80000,
+      payment_status: 'unpaid',
+      payment_source: 'owner_lain',
+      paid_by_name: '  ipan   maulana ',
+      due_date: '2026-11-25',
+      purchase_date: localIso(2026, 10, 5),
+    },
+    {
+      ...base,
+      id: 'adv-3',
+      invoice_number: 'INV-ADV-3',
+      supplier_name: 'Supplier C',
+      total_cost: 50000,
+      payment_status: 'paid',
+      paid_at: localIso(2026, 10, 10),
+      paid_by_name: 'Ipan Maulana',
+      purchase_date: localIso(2026, 10, 2),
+    },
+    {
+      ...base,
+      id: 'adv-4',
+      invoice_number: 'INV-ADV-4',
+      supplier_name: 'Supplier D',
+      total_cost: 40000,
+      payment_status: 'unpaid',
+      purchase_date: localIso(2026, 10, 8),
+    },
+    {
+      ...base,
+      id: 'adv-5',
+      invoice_number: 'INV-ADV-5',
+      supplier_name: 'Supplier E',
+      total_cost: 30000,
+      payment_status: 'unpaid',
+      payment_source: 'kas_cafe',
+      paid_by_name: 'Neny',
+      purchase_date: localIso(2026, 10, 9),
+    },
+    {
+      // Status kini sudah dibayar, tetapi pada akhir November masih belum lunas.
+      ...base,
+      id: 'adv-6',
+      invoice_number: 'INV-ADV-6',
+      supplier_name: 'Supplier F',
+      total_cost: 25000,
+      payment_status: 'paid',
+      paid_at: localIso(2027, 0, 3),
+      paid_by_name: 'Neny',
+      purchase_date: localIso(2026, 10, 11),
+    },
+    {
+      // Talangan bulan Desember (di luar periode laporan November).
+      ...base,
+      id: 'adv-7',
+      invoice_number: 'INV-ADV-7',
+      supplier_name: 'Supplier G',
+      total_cost: 99000,
+      payment_status: 'unpaid',
+      paid_by_name: 'Ipan Maulana',
+      purchase_date: localIso(2026, 11, 2),
+    },
+  ];
+
+  const m = calculateFinanceDashboardMetrics({
+    orders: [],
+    purchases,
+    financeIncomes: [],
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    periodFilter: { preset: 'month', now: new Date(2026, 10, 29, 12, 0, 0) },
+  });
+
+  // Tunggakan tetap mencakup semua invoice belum lunas s/d akhir November (5 invoice).
+  assert.equal(m.outstandingPayableTotal, 295000);
+  assert.equal(m.outstandingPayableCount, 5);
+
+  // Talangan = hanya invoice belum lunas s/d akhir periode yang punya paid_by_name.
+  // Ipan: 120.000 + 80.000 = 200.000 (2 invoice); Neny: 30.000 + 25.000 = 55.000 (2 invoice).
+  assert.equal(m.unpaidOwnerAdvanceTotal, 255000);
+  assert.equal(m.unpaidOwnerAdvanceCount, 4);
+  assert.equal(m.unpaidOwnerAdvancesByPayer.length, 2);
+  assert.equal(m.unpaidOwnerAdvancesByPayer[0].payerName, 'Ipan Maulana');
+  assert.equal(m.unpaidOwnerAdvancesByPayer[0].total, 200000);
+  assert.equal(m.unpaidOwnerAdvancesByPayer[0].count, 2);
+  assert.deepEqual(
+    m.unpaidOwnerAdvancesByPayer[0].items.map((item) => item.invoiceNumber),
+    ['INV-ADV-1', 'INV-ADV-2']
+  );
+  assert.equal(m.unpaidOwnerAdvancesByPayer[0].items[0].fundingSourceLabel, 'Dana Talang');
+  assert.equal(m.unpaidOwnerAdvancesByPayer[0].items[1].fundingSourceLabel, 'Owner Lain');
+  assert.equal(m.unpaidOwnerAdvancesByPayer[1].payerName, 'Neny');
+  assert.equal(m.unpaidOwnerAdvancesByPayer[1].total, 55000);
+  assert.equal(m.unpaidOwnerAdvancesByPayer[1].count, 2);
 });
 
 test('klaim jatah karyawan via POS: HPP item jatah dipisah dari HPP penjualan (tidak dobel)', () => {
