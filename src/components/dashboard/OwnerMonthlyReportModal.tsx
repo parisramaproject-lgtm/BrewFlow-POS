@@ -23,7 +23,7 @@ import {
   getMonthDateBounds,
 } from '../../utils/excelExport';
 import { EXPENSE_PAYMENT_METHOD_ORDER } from '../../utils/financeAnalytics';
-import { formatPercent, formatRupiah } from '../../utils/format';
+import { formatPercent, formatRupiah, formatShortDate } from '../../utils/format';
 import { canSendOwnerReportEmail } from '../../utils/rbac';
 import { fetchFinanceReportRange } from '../../services/financeReportService';
 import type { FinanceReportRangeData } from '../../services/financeReportService';
@@ -847,18 +847,94 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
               </div>
             </div>
 
-            {/* Section 8: Saldo Akhir QRIS & Tunai */}
+            {/* Section 8: Talangan Owner Belum Diganti */}
+            <div
+              data-testid="monthly-report-unpaid-owner-advances"
+              className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB]/40 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
+                    8. Talangan Owner Belum Diganti
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                    Pengeluaran berstatus &quot;Belum Dibayar&quot; yang ditandai dibayarkan oleh
+                    seseorang (Dibayarkan Oleh). Dana pribadi yang ditalangi wajib diganti ke pihak
+                    tersebut.
+                  </p>
+                </div>
+                <span className="text-[11px] font-semibold text-[#B45309] tabular-nums whitespace-nowrap">
+                  {metrics.unpaidOwnerAdvanceCount} invoice
+                </span>
+              </div>
+              <p className="text-lg font-bold text-[#B45309] tabular-nums">
+                {formatRupiah(metrics.unpaidOwnerAdvanceTotal)}
+              </p>
+              {metrics.unpaidOwnerAdvancesByPayer.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-[#FDE68A] bg-white/70 px-3 py-2.5 text-[11px] text-[#6B7280]">
+                  Tidak ada talangan Owner yang belum diganti sampai akhir bulan laporan.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {metrics.unpaidOwnerAdvancesByPayer.map((group) => (
+                    <div
+                      key={group.payerName}
+                      data-testid={`monthly-report-owner-advance-${group.payerName}`}
+                      className="rounded-lg border border-[#FDE68A] bg-white/80 p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#1A2E26]">
+                          {group.payerName}
+                        </span>
+                        <span className="text-xs font-semibold text-[#B45309] tabular-nums">
+                          {formatRupiah(group.total)}{' '}
+                          <span className="font-normal text-[#6B7280]">
+                            ({group.count} invoice)
+                          </span>
+                        </span>
+                      </div>
+                      <ul className="mt-1.5 divide-y divide-[#FEF3C7] text-[11px] text-[#4B5563]">
+                        {group.items.map((item) => (
+                          <li
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 py-1"
+                          >
+                            <span className="min-w-0">
+                              <span className="font-mono font-semibold text-[#1A2E26]">
+                                {item.invoiceNumber}
+                              </span>{' '}
+                              · {item.supplierName} · {formatShortDate(item.purchaseDate)}
+                              {item.dueDate ? ` · Tempo ${item.dueDate}` : ''}
+                            </span>
+                            <span className="shrink-0 font-semibold text-[#1A2E26] tabular-nums">
+                              {formatRupiah(item.totalCost)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="text-[11px] text-[#92400E]">
+                Talangan ini juga masih tercatat dalam Tunggakan Belum Dibayar sampai statusnya
+                diubah menjadi Sudah Dibayar. Tidak dijumlahkan ke total sudah dibayar per metode.
+              </p>
+            </div>
+
+            {/* Section 9: Saldo Akhir QRIS & Tunai */}
             <div
               data-testid="monthly-report-cash-method-balances"
               className="rounded-xl border border-[#E5E7EB] p-4 space-y-3"
             >
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
-                  8. Saldo Akhir QRIS &amp; Tunai
+                  9. Saldo Akhir QRIS &amp; Tunai (Per Bulan)
                 </h3>
                 <p className="mt-0.5 text-[11px] text-[#6B7280]">
-                  Akumulasi kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah
-                  dibayar per metode sampai akhir bulan laporan. Tunai termasuk petty cash.
+                  Kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah dibayar
+                  per metode khusus bulan laporan ini. Bukan akumulasi saldo bulan sebelumnya.
+                  Tunai termasuk petty cash.
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -881,25 +957,19 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     </div>
                     <dl className="mt-2 space-y-1 text-[11px] text-[#4B5563]">
                       <div className="flex justify-between gap-2">
-                        <dt>Saldo Awal Periode</dt>
-                        <dd className="font-semibold tabular-nums text-[#1A2E26]">
-                          {formatRupiah(row.openingBalance)}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <dt>Kas Masuk Periode</dt>
+                        <dt>Kas Masuk Bulan Ini</dt>
                         <dd className="font-semibold tabular-nums text-[#109A58]">
                           +{formatRupiah(row.periodInflow)}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <dt>Kas Keluar Periode</dt>
+                        <dt>Kas Keluar Bulan Ini</dt>
                         <dd className="font-semibold tabular-nums text-[#EF4444]">
                           -{formatRupiah(row.periodOutflow)}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-2 border-t border-dashed border-[#E5E7EB] pt-1">
-                        <dt className="font-semibold text-[#1A2E26]">Saldo Akhir</dt>
+                        <dt className="font-semibold text-[#1A2E26]">Saldo Akhir Bulan Ini</dt>
                         <dd className="font-bold tabular-nums text-[#1A2E26]">
                           {formatRupiah(row.endingBalance)}
                         </dd>

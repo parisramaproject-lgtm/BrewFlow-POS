@@ -69,27 +69,24 @@ function buildMetrics(overrides: Partial<MonthlyOwnerReportMetrics> = {}): Month
     expenseByPaymentMethodTotal: 150000,
     outstandingPayableTotal: 0,
     outstandingPayableCount: 0,
+    unpaidOwnerAdvanceTotal: 0,
+    unpaidOwnerAdvanceCount: 0,
+    unpaidOwnerAdvancesByPayer: [],
     cashMethodBalances: {
       qris: {
         method: 'qris',
         label: 'QRIS',
-        openingBalance: 0,
         periodInflow: 0,
         periodOutflow: 0,
         periodNetFlow: 0,
-        cumulativeInflow: 0,
-        cumulativeOutflow: 0,
         endingBalance: 0,
       },
       cash: {
         method: 'cash',
         label: 'Tunai',
-        openingBalance: 0,
         periodInflow: 1000000,
         periodOutflow: 150000,
         periodNetFlow: 850000,
-        cumulativeInflow: 1000000,
-        cumulativeOutflow: 150000,
         endingBalance: 850000,
       },
     },
@@ -122,6 +119,23 @@ test('buildOwnerReportEmailPayload maps metrics and caps breakdown lists', () =>
       total: 1000,
       count: 1,
       sharePercent: 5,
+    })),
+    unpaidOwnerAdvanceTotal: 99000,
+    unpaidOwnerAdvanceCount: 8,
+    unpaidOwnerAdvancesByPayer: Array.from({ length: 8 }, (_, gi) => ({
+      payerName: `  Pembayar ${gi + 1}  `,
+      total: 12345,
+      count: 1,
+      items: Array.from({ length: 8 }, (_, ii) => ({
+        id: `adv-${gi}-${ii}`,
+        invoiceNumber: ` INV-${gi + 1}-${ii + 1} `,
+        supplierName: ` Supplier ${gi + 1}-${ii + 1} `,
+        categoryLabel: 'Bahan Baku',
+        purchaseDate: '2026-11-10T03:00:00.000Z',
+        totalCost: 1500,
+        fundingSource: 'dana_talang' as const,
+        fundingSourceLabel: 'Dana Talang',
+      })),
     })),
   });
 
@@ -158,5 +172,16 @@ test('buildOwnerReportEmailPayload maps metrics and caps breakdown lists', () =>
     shortLabel: 'P1',
     total: 1000,
     sharePercent: 5,
+  });
+  assert.equal(payload.metrics.unpaidOwnerAdvanceTotal, 99000);
+  assert.equal(payload.metrics.unpaidOwnerAdvanceCount, 8);
+  assert.equal(payload.metrics.unpaidOwnerAdvancesByPayer.length, 6);
+  assert.equal(payload.metrics.unpaidOwnerAdvancesByPayer[0].payerName, 'Pembayar 1');
+  assert.equal(payload.metrics.unpaidOwnerAdvancesByPayer[0].items.length, 5);
+  assert.deepEqual(payload.metrics.unpaidOwnerAdvancesByPayer[0].items[0], {
+    invoiceNumber: 'INV-1-1',
+    supplierName: 'Supplier 1-1',
+    purchaseDate: '2026-11-10T03:00:00.000Z',
+    totalCost: 1500,
   });
 });

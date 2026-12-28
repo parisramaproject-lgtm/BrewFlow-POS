@@ -164,7 +164,7 @@ test('buildInventoryExcelData, buildPurchasingExcelData, and buildStockOpnameExc
   assert.equal(opnameData.recordCount, INITIAL_OPNAME_LOGS.length);
 });
 
-test('buildMonthlyOwnerReportData produces 7-sheet monthly financial + petty cash + P&L + stock report', () => {
+test('buildMonthlyOwnerReportData produces 8-sheet monthly financial + petty cash + P&L + stock + owner advance report', () => {
   const now = new Date();
   const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const report = buildMonthlyOwnerReportData({
@@ -219,10 +219,11 @@ test('buildMonthlyOwnerReportData produces 7-sheet monthly financial + petty cas
     shopName: 'BrewFlow Coffee',
   });
 
-  assert.equal(report.payload.sheets.length, 7);
+  assert.equal(report.payload.sheets.length, 8);
   assert.equal(report.payload.sheets[0].name, 'Ringkasan & Laba Rugi');
   assert.equal(report.payload.sheets[1].name, 'Pengeluaran Operasional');
   assert.equal(report.payload.sheets[2].name, 'Petty Cash Bulanan');
+  assert.equal(report.payload.sheets[7].name, 'Talangan Owner');
   assert.equal(report.metrics.employeeAllowanceCount, 1);
   assert.equal(report.metrics.employeeAllowanceHppCost, 7500);
   assert.equal(report.metrics.nonSalesOperatingIncome, 250_000);
@@ -562,9 +563,12 @@ test('laporan bulanan memisahkan gaji karyawan dari operasional lain dan memuat 
         id: 'po-oct-unpaid',
         invoice_number: 'INV-OCT-STILL-UNPAID',
         expense_category: 'pembelian_bahan_baku',
+        supplier_name: 'Supplier Tempo',
         total_cost: 75000,
         payment_method: 'transfer',
         payment_status: 'unpaid',
+        paid_by_name: 'Owner Ipan',
+        payment_source: 'dana_talang',
         purchase_date: octIso,
         items: [],
       },
@@ -580,6 +584,12 @@ test('laporan bulanan memisahkan gaji karyawan dari operasional lain dan memuat 
   assert.equal(report.metrics.cafeProfit, -600000);
   assert.equal(report.metrics.outstandingPayableTotal, 75000);
   assert.equal(report.metrics.outstandingPayableCount, 1);
+  // Talangan Owner: invoice tempo Oktober yang belum lunas & ditandai dibayarkan Owner.
+  assert.equal(report.metrics.unpaidOwnerAdvanceTotal, 75000);
+  assert.equal(report.metrics.unpaidOwnerAdvanceCount, 1);
+  assert.equal(report.metrics.unpaidOwnerAdvancesByPayer.length, 1);
+  assert.equal(report.metrics.unpaidOwnerAdvancesByPayer[0].payerName, 'Owner Ipan');
+  assert.equal(report.metrics.unpaidOwnerAdvancesByPayer[0].total, 75000);
   assert.deepEqual(report.metrics.expenseByPaymentMethod, {
     QRIS: 0,
     Tunai: 100000,
@@ -614,6 +624,23 @@ test('laporan bulanan memisahkan gaji karyawan dari operasional lain dan memuat 
   assert.ok(summary.some((r) => r.Bagian === 'TUNGGAKAN' && r.Nilai === 75000));
   assert.ok(
     summary.some(
+      (r) =>
+        r.Bagian === 'TALANGAN OWNER' &&
+        r.Keterangan === 'Total Talangan Owner Belum Diganti (Rp)' &&
+        r.Nilai === 75000
+    )
+  );
+  assert.ok(
+    summary.some(
+      (r) => r.Bagian === 'TALANGAN OWNER' && r.Keterangan === 'Owner Ipan (1 invoice) (Rp)'
+    )
+  );
+  // Saldo dihitung per periode: tidak ada baris Saldo Awal kumulatif.
+  assert.ok(
+    !summary.some((r) => String(r.Keterangan ?? '').includes('Saldo Awal Periode'))
+  );
+  assert.ok(
+    summary.some(
       (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'QRIS - SALDO AKHIR (Rp)'
     )
   );
@@ -622,6 +649,12 @@ test('laporan bulanan memisahkan gaji karyawan dari operasional lain dan memuat 
       (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'Tunai - SALDO AKHIR (Rp)'
     )
   );
+  const talanganSheet = report.payload.sheets.find((s) => s.name === 'Talangan Owner');
+  assert.ok(talanganSheet);
+  assert.equal(talanganSheet.rows.length, 1);
+  assert.equal(talanganSheet.rows[0]['Pembayar / Penalang'], 'Owner Ipan');
+  assert.equal(talanganSheet.rows[0]['No. Invoice'], 'INV-OCT-STILL-UNPAID');
+  assert.equal(talanganSheet.rows[0]['Nominal Talangan (Rp)'], 75000);
 });
 
 test('ekspor keuangan periodik memuat ringkasan keuntungan kafe, metode bayar, tunggakan, dan saldo akhir', () => {
@@ -641,6 +674,7 @@ test('ekspor keuangan periodik memuat ringkasan keuntungan kafe, metode bayar, t
         total_cost: 50000,
         payment_method: 'transfer',
         payment_status: 'unpaid',
+        paid_by_name: 'Owner Ipan',
         purchase_date: octIso,
         items: [],
       },
@@ -686,12 +720,34 @@ test('ekspor keuangan periodik memuat ringkasan keuntungan kafe, metode bayar, t
   );
   assert.ok(
     summary.some(
-      (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'QRIS - SALDO AKHIR (Rp)'
+      (r) =>
+        r.Bagian === 'TALANGAN OWNER' &&
+        r.Keterangan === 'Total Talangan Owner Belum Diganti (Rp)' &&
+        r.Nilai === 50000
     )
   );
   assert.ok(
     summary.some(
-      (r) => r.Bagian === 'SALDO AKHIR QRIS & TUNAI' && r.Keterangan === 'Tunai - SALDO AKHIR (Rp)'
+      (r) =>
+        r.Bagian === 'SALDO AKHIR QRIS & TUNAI' &&
+        r.Keterangan === 'QRIS - SALDO AKHIR (Rp)' &&
+        r.Nilai === 0
     )
   );
+  assert.ok(
+    summary.some(
+      (r) =>
+        r.Bagian === 'SALDO AKHIR QRIS & TUNAI' &&
+        r.Keterangan === 'Tunai - SALDO AKHIR (Rp)' &&
+        r.Nilai === 0
+    )
+  );
+  assert.ok(
+    !summary.some((r) => String(r.Keterangan ?? '').includes('Saldo Awal Periode'))
+  );
+  const talanganSheet = data.sheets.find((s) => s.name === 'Talangan Owner');
+  assert.ok(talanganSheet);
+  assert.equal(talanganSheet.rows.length, 1);
+  assert.equal(talanganSheet.rows[0]['No. Invoice'], 'INV-EXP-OCT');
+  assert.equal(talanganSheet.rows[0]['Nominal Talangan (Rp)'], 50000);
 });
