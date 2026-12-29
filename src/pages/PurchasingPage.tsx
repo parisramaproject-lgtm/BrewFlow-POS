@@ -1155,7 +1155,7 @@ export function PurchasingPage() {
 
           <PeriodicExcelExport
             moduleTitle="Keuangan"
-            description="Tarik laporan keuangan lengkap: ringkasan laba rugi, pemasukan penjualan kasir & non-penjualan, pembelian, serta rincian item per periode."
+            description="Tarik laporan keuangan lengkap: ringkasan laba rugi, pemasukan penjualan kasir & non-penjualan, pembelian, rincian item, serta pengeluaran petty cash per periode."
             testId="export-purchasing-excel"
             buildExport={({ startDate, endDate }) =>
               buildFinanceExcelData({
