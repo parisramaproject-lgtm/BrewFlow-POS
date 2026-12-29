@@ -6,8 +6,10 @@
 -- Script ini idempotent: aman dijalankan berulang (run kedua = 0 baris berubah).
 --
 -- Isi koreksi:
---   1. `paid_at` pembelian impor "langsung lunas" (cash_immediate) yang bergeser
---      ke tanggal impor (Desember) -> dikembalikan ke `purchase_date`.
+--   1. Semua pembelian "langsung lunas" (cash_immediate) non-petty yang
+--      `paid_at`-nya kosong atau beda tanggal (WIB) dari `purchase_date`
+--      (termasuk 115 baris batch impor + 1 baris 80S-20261106-010 Rp 92.000)
+--      -> `paid_at = purchase_date` dan settlement method dilengkapi.
 --   2. `settlement_payment_method` pembelian QRIS yang masih tertinggal
 --      `transfer`/`debit` -> disinkronkan ke `qris`.
 --   3. Harga beli inventory `Pineapple` (satuan gr) yang tercatat 29.000
@@ -31,19 +33,25 @@ BEGIN;
 -- ----------------------------------------------------------------------------
 -- 1. paid_at pembelian langsung lunas = purchase_date
 -- ----------------------------------------------------------------------------
--- Batch impor 28 Des 2026 (110 baris) + batch 1 Des (3 baris) + 26 Des (2 baris):
--- semuanya `cash_immediate`, `paid`, nota Okt/Nov, tetapi `paid_at` tercatat
--- Desember sehingga kas keluar bergeser ke Desember.
+-- Batch impor 28 Des 2026 (110 baris) + batch 1 Des (3 baris) + 26 Des (2 baris)
+-- yang `paid_at`-nya bergeser ke Desember, 126 baris batch yang `paid_at`-nya
+-- masih NULL, dan 1 baris non-batch `80S-20261106-010` (nota 6 Nov, tercatat
+-- lunas 1 Des Rp 92.000). Pembelian petty-linked (catatan diawali
+-- "[Konfirmasi Petty Cash") dikecualikan karena tidak dihitung sebagai kas
+-- keluar pembelian.
 UPDATE public.purchases
-SET paid_at = purchase_date
+SET paid_at = purchase_date,
+    settlement_payment_method = coalesce(settlement_payment_method, payment_method)
 WHERE payment_status = 'paid'
   AND payment_term = 'cash_immediate'
-  AND btrim(coalesce(notes, '')) LIKE 'Data mentah No.%'
+  AND coalesce(notes, '') NOT LIKE '[Konfirmasi Petty Cash%'
   AND coalesce(notes, '') NOT LIKE '%"pa"%'
-  AND paid_at IS NOT NULL
-  AND paid_at IS DISTINCT FROM purchase_date
-  AND purchase_date < timestamptz '2026-12-01 00:00:00+07'
-  AND paid_at >= timestamptz '2026-12-01 00:00:00+07';
+  AND (
+    paid_at IS NULL
+    OR (paid_at AT TIME ZONE 'Asia/Jakarta')::date
+       <> (purchase_date AT TIME ZONE 'Asia/Jakarta')::date
+    OR settlement_payment_method IS NULL
+  );
 
 -- ----------------------------------------------------------------------------
 -- 2. settlement_payment_method QRIS disinkronkan ke payment_method
@@ -153,18 +161,26 @@ COMMIT;
 -- ============================================================================
 -- VERIFIKASI (jalankan terpisah setelah script di atas sukses)
 -- ============================================================================
--- 1) Pembelian langsung lunas yang paid_at-nya masih beda dari purchase_date:
+-- 1) Pembelian langsung lunas (non-petty) yang paid_at-nya masih kosong / beda
+--    tanggal WIB dari purchase_date / settlement method belum terisi:
 --    harus 0 baris.
 -- SELECT count(*) AS sisa_paid_at_beda
 -- FROM public.purchases
 -- WHERE payment_status = 'paid'
 --   AND payment_term = 'cash_immediate'
---   AND btrim(coalesce(notes, '')) LIKE 'Data mentah No.%'
+--   AND coalesce(notes, '') NOT LIKE '[Konfirmasi Petty Cash%'
 --   AND coalesce(notes, '') NOT LIKE '%"pa"%'
---   AND paid_at IS NOT NULL
---   AND paid_at IS DISTINCT FROM purchase_date
---   AND purchase_date < timestamptz '2026-12-01 00:00:00+07'
---   AND paid_at >= timestamptz '2026-12-01 00:00:00+07';
+--   AND (
+--     paid_at IS NULL
+--     OR (paid_at AT TIME ZONE 'Asia/Jakarta')::date
+--        <> (purchase_date AT TIME ZONE 'Asia/Jakarta')::date
+--     OR settlement_payment_method IS NULL
+--   );
+--
+-- 1b) Cek khusus baris 80S-20261106-010: paid_at harus 2026-11-06 (setara purchase_date).
+-- SELECT invoice_number, purchase_date, paid_at, payment_method, settlement_payment_method
+-- FROM public.purchases
+-- WHERE invoice_number = '80S-20261106-010';
 --
 -- 2) Pembelian QRIS dengan settlement masih transfer/debit: harus 0 baris.
 -- SELECT count(*) AS sisa_settlement_beda

@@ -204,16 +204,20 @@ Jalankan query di bagian **VERIFIKASI** pada
 `supabase/20261229_p5_finance_data_remediation.sql`, atau ringkasannya:
 
 ```sql
--- 1) Tidak boleh ada pembelian langsung lunas yang paid_at-nya beda dari purchase_date
+-- 1) Tidak boleh ada pembelian langsung lunas (non-petty) yang paid_at-nya
+--    kosong / beda tanggal WIB dari purchase_date / settlement method kosong
 select count(*) as sisa_paid_at_beda
 from public.purchases
 where payment_status = 'paid'
   and payment_term = 'cash_immediate'
-  and btrim(coalesce(notes, '')) like 'Data mentah No.%'
-  and paid_at is not null
-  and paid_at <> purchase_date
-  and purchase_date < timestamptz '2026-12-01 00:00:00+07'
-  and paid_at >= timestamptz '2026-12-01 00:00:00+07';
+  and coalesce(notes, '') not like '[Konfirmasi Petty Cash%'
+  and coalesce(notes, '') not like '%"pa"%'
+  and (
+    paid_at is null
+    or (paid_at at time zone 'Asia/Jakarta')::date
+       <> (purchase_date at time zone 'Asia/Jakarta')::date
+    or settlement_payment_method is null
+  );
 
 -- 2) Tidak boleh ada pembelian QRIS lunas dengan settlement transfer/debit
 select count(*) as sisa_settlement_beda
