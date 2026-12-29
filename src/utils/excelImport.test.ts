@@ -370,3 +370,66 @@ test('Finance import validates invalid Jatuh Tempo date and infers unpaid status
   assert.equal(po.paid_by_name, 'Pak Hendra');
   assert.ok(po.due_date && po.due_date.startsWith('2026-11-25'));
 });
+
+test('Finance import memaksa paid_at = purchase_date untuk pembelian langsung lunas, tetapi memakai Tanggal Pelunasan untuk tempo', async () => {
+  const bytes = buildXlsxBytes([
+    {
+      name: 'Pengeluaran_Pembelian',
+      rows: [
+        {
+          Tanggal: '2026-11-05',
+          'No. Invoice': 'INV-CASH-IMM-PAID',
+          'Kategori Pengeluaran': 'Pembelian Bahan Baku',
+          'Supplier / Penerima': 'Toko Bahan',
+          'Nama Item / Keterangan': 'Gula Aren',
+          Qty: 1,
+          Satuan: 'kg',
+          'Harga Satuan': 10000,
+          'Total Biaya': 10000,
+          'Sistem Pembayaran': 'Langsung Lunas',
+          'Status Pembayaran': 'Sudah Dibayar',
+          'Sumber Pembayaran': 'Kas Cafe',
+          'Tanggal Pelunasan': '2026-12-28',
+          'Metode Pembayaran': 'QRIS',
+        },
+        {
+          Tanggal: '2026-11-06',
+          'No. Invoice': 'INV-TEMPO-PAID',
+          'Kategori Pengeluaran': 'Pembelian Bahan Baku',
+          'Supplier / Penerima': 'Toko Bahan',
+          'Nama Item / Keterangan': 'Susu UHT',
+          Qty: 1,
+          Satuan: 'liter',
+          'Harga Satuan': 20000,
+          'Total Biaya': 20000,
+          'Sistem Pembayaran': 'Tempo',
+          'Status Pembayaran': 'Sudah Dibayar',
+          'Sumber Pembayaran': 'Kas Cafe',
+          'Tanggal Pelunasan': '2026-12-28',
+          'Metode Pembayaran': 'Transfer Bank',
+        },
+      ],
+    },
+  ]);
+  const workbook = await parseXlsxBytes(bytes);
+  const parsed = parseFinanceWorkbook(workbook, {
+    existingInvoiceNumbers: [],
+    existingIncomeRefs: [],
+    inventory: INITIAL_INVENTORY,
+    defaultRecordedByName: 'Owner Uji',
+  });
+
+  assert.equal(parsed.issues.length, 0);
+  const cash = parsed.purchases.find((p) => p.invoice_number === 'INV-CASH-IMM-PAID');
+  assert.ok(cash);
+  assert.equal(cash.payment_term, 'cash_immediate');
+  assert.equal(cash.payment_status, 'paid');
+  assert.ok(cash.paid_at && cash.paid_at.startsWith('2026-11-05'));
+  assert.ok(!cash.paid_at?.startsWith('2026-12-28'));
+
+  const tempo = parsed.purchases.find((p) => p.invoice_number === 'INV-TEMPO-PAID');
+  assert.ok(tempo);
+  assert.equal(tempo.payment_term, 'tempo');
+  assert.equal(tempo.payment_status, 'paid');
+  assert.ok(tempo.paid_at && tempo.paid_at.startsWith('2026-12-28'));
+});

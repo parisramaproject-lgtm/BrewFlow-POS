@@ -26,6 +26,7 @@ berulang), kecuali disebutkan lain.
 | 5 | `supabase/20261210_p3_report_range_indexes.sql` | Index `purchases.paid_at` & `payment_status` untuk laporan. | Ya |
 | 6 | `supabase/20261211_p3_inventory_prep_components.sql` | Tabel relasi item prep -> bahan induk (stok prep tidak terpecah). | Ya, opsional (aplikasi tetap jalan tanpa tabel ini) |
 | 7 | `supabase/20261224_p4_monthly_archive_purge.sql` | RPC purge arsip bulanan (dipanggil Apps Script tanggal 1/2 WIB setelah backup sukses). | Ya, untuk siklus backup + hapus bulanan |
+| 8 | `supabase/20261229_p5_finance_data_remediation.sql` | Koreksi data live hasil audit: `paid_at` pembelian langsung lunas, sinkron `settlement_payment_method` QRIS, harga inventory Pineapple, `menu_id` & `unit_hpp` item November yang rusak. | Ya (idempotent, aman diulang) |
 
 Catatan: kalau langkah 1 dan 2 sudah pernah dijalankan sebelumnya, boleh
 dilewati. Langkah 3–5 **baru** dan belum ada di database Anda.
@@ -196,6 +197,52 @@ where paid_at >= '2026-12-01T00:00:00+07:00'
 
 Bandingkan angka ini dengan modal **Laporan Bulanan Store** di aplikasi. Kalau
 sama (atau selisihnya bisa dijelaskan), query rentang sudah benar.
+
+### 3.5 Verifikasi koreksi data keuangan (langkah 8)
+
+Jalankan query di bagian **VERIFIKASI** pada
+`supabase/20261229_p5_finance_data_remediation.sql`, atau ringkasannya:
+
+```sql
+-- 1) Tidak boleh ada pembelian langsung lunas yang paid_at-nya beda dari purchase_date
+select count(*) as sisa_paid_at_beda
+from public.purchases
+where payment_status = 'paid'
+  and payment_term = 'cash_immediate'
+  and btrim(coalesce(notes, '')) like 'Data mentah No.%'
+  and paid_at is not null
+  and paid_at <> purchase_date
+  and purchase_date < timestamptz '2026-12-01 00:00:00+07'
+  and paid_at >= timestamptz '2026-12-01 00:00:00+07';
+
+-- 2) Tidak boleh ada pembelian QRIS lunas dengan settlement transfer/debit
+select count(*) as sisa_settlement_beda
+from public.purchases
+where payment_method = 'qris'
+  and payment_status = 'paid'
+  and settlement_payment_method in ('transfer', 'debit');
+
+-- 3) Harga Pineapple harus 29 per gr
+select name, unit, last_purchase_price
+from public.inventory_items
+where id = '58685d5c-c1ec-4dae-a395-dd2351a7b86f';
+
+-- 4) HPP November 2026 harus 8.289.892; sisa unit_hpp <= 0 hanya Cheese Roll (6 pcs)
+select
+  count(*) filter (where oi.menu_id is null) as menu_null,
+  count(*) filter (where oi.unit_hpp > 1000000) as hpp_rusak,
+  count(*) filter (where oi.unit_hpp <= 0) as hpp_nol,
+  round(sum(oi.unit_hpp * oi.quantity)) as total_hpp
+from public.order_items oi
+join public.orders o on o.id = oi.order_id
+where o.status = 'completed'
+  and o.created_at >= timestamptz '2026-11-01 00:00:00+07'
+  and o.created_at <  timestamptz '2026-12-01 00:00:00+07';
+```
+
+Hasil yang diharapkan: `sisa_paid_at_beda = 0`, `sisa_settlement_beda = 0`,
+`last_purchase_price = 29`, lalu `menu_null = 7`, `hpp_rusak = 0`,
+`hpp_nol = 6`, `total_hpp = 8289892`.
 
 ## 4. Setelah SQL dijalankan
 

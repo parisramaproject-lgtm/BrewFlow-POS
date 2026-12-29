@@ -381,6 +381,40 @@ export function matchesExpenseStatusFilter(
 }
 
 /**
+ * Menentukan `settlement_payment_method` setelah pembelian diedit:
+ * - pembelian belum dibayar tidak punya metode penyelesaian;
+ * - bila `payment_method` diubah (mis. transfer -> QRIS), metode penyelesaian ikut
+ *   disinkronkan agar laporan kas tidak memakai metode lama yang tertinggal;
+ * - pembelian langsung lunas yang metode penyelesaiannya berbeda dari `payment_method`
+ *   (data lama yang tidak sinkron) juga dirapikan saat disimpan;
+ * - pembelian tempo yang sudah lunas tanpa perubahan metode tetap mempertahankan
+ *   metode penyelesaian aslinya (mis. debit saat pelunasan).
+ */
+export function resolveEditedSettlementPaymentMethod(params: {
+  existing: Pick<
+    PurchaseRecord,
+    'payment_method' | 'settlement_payment_method' | 'payment_term' | 'payment_status' | 'due_date'
+  >;
+  nextPaymentMethod: ExpensePaymentMethod;
+  nextPaymentTerm: ExpensePaymentTerm;
+  nextPaymentStatus: ExpensePaymentStatus;
+}): ExpensePaymentMethod | undefined {
+  const { existing, nextPaymentMethod, nextPaymentTerm, nextPaymentStatus } = params;
+  if (nextPaymentStatus !== 'paid') return undefined;
+
+  const paymentMethodChanged = nextPaymentMethod !== existing.payment_method;
+  const staleImmediateSettlement =
+    nextPaymentTerm === 'cash_immediate' &&
+    existing.settlement_payment_method !== undefined &&
+    existing.settlement_payment_method !== nextPaymentMethod;
+
+  if (paymentMethodChanged || staleImmediateSettlement) {
+    return nextPaymentMethod;
+  }
+  return existing.settlement_payment_method ?? nextPaymentMethod;
+}
+
+/**
  * Pure transition: marks an expense as Sudah Dibayar (paid) or reverts it to Belum Dibayar (unpaid),
  * recording who paid (`paid_by_name`) and from which funding source (`payment_source`).
  */
@@ -403,7 +437,10 @@ export function applyTempoStatusUpdate(
 
   if (input.nextStatus === 'paid') {
     const method = input.settlementPaymentMethod ?? purchase.payment_method ?? 'transfer';
-    const paidAt = input.paidAtIso ?? new Date().toISOString();
+    const paidAt =
+      nextTerm === 'cash_immediate'
+        ? purchase.purchase_date
+        : input.paidAtIso ?? new Date().toISOString();
     const cleanSettlementNote = input.settlementNotes?.trim() || undefined;
     const resolvedPayer =
       input.paidByName?.trim() ||

@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildMenuHppLookup,
   calculateCartSummary,
   calculateMenuHpp,
   calculateOpnameVariance,
+  findMenuForOrderItemName,
+  normalizeMenuNameKey,
+  resolveOrderItemUnitHpp,
 } from './posCalculations';
 import type { CartItem, InventoryItem, MenuItem } from '../types';
 
@@ -142,6 +146,81 @@ test('calculateCartSummary handles stackable and non-stackable voucher discounts
   assert.equal(nonStackable.discountAmount, 12000);
   assert.equal(nonStackable.taxableAmount, 44000);
   assert.equal(nonStackable.totalAmount, 48400);
+});
+
+test('resolveOrderItemUnitHpp falls back to menu_name (and historical aliases) when menu_id is missing', () => {
+  const matchaMenu: MenuItem = {
+    id: 'menu-matcha',
+    category_id: 'cat-coffee',
+    name: "Matcha Latte 80's",
+    description: 'Matcha',
+    selling_price: 32000,
+    is_available: true,
+    visual_tone: 'latte',
+    recipes: [
+      { id: 'rm1', menu_id: 'menu-matcha', inventory_item_id: 'inv-milk', quantity_needed: 150 },
+    ],
+  };
+  const menus = [sampleMenu, matchaMenu];
+  const lookup = buildMenuHppLookup(menus);
+
+  // Normalisasi mengabaikan spasi, tanda baca, dan apostrof.
+  assert.equal(normalizeMenuNameKey("Nasi 80's"), normalizeMenuNameKey('Nasi 80s'));
+  assert.equal(normalizeMenuNameKey('Long bLack'), 'longblack');
+
+  // Alias historis "Matcha Latte" -> "Matcha Latte 80's".
+  assert.equal(findMenuForOrderItemName(lookup, 'Matcha Latte')?.name, "Matcha Latte 80's");
+
+  // Snapshot 0 + menu_id NULL pada order lama tetap dihitung dari resep lewat nama.
+  const legacyZero = resolveOrderItemUnitHpp(
+    { menu_id: null as unknown as string, menu_name: 'Es Kopi Susu Gula Aren', unit_hpp: 0 },
+    undefined,
+    sampleInventory,
+    lookup
+  );
+  assert.equal(legacyZero, 8090);
+
+  const legacyAlias = resolveOrderItemUnitHpp(
+    { menu_id: null as unknown as string, menu_name: 'Matcha Latte', unit_hpp: 0 },
+    undefined,
+    sampleInventory,
+    lookup
+  );
+  assert.equal(legacyAlias, 3300); // 150 gr x Rp 22
+
+  // Snapshot rusak (jauh di atas resep) dihitung ulang dari resep.
+  const corruptSnapshot = resolveOrderItemUnitHpp(
+    { menu_id: 'menu-1', menu_name: 'Es Kopi Susu Gula Aren', unit_hpp: 2_964_275 },
+    { selling_price: sampleMenu.selling_price, recipes: sampleMenu.recipes },
+    sampleInventory,
+    lookup
+  );
+  assert.equal(corruptSnapshot, 8090);
+
+  // Snapshot valid tetap dipertahankan (termasuk menu yang tidak ditemukan).
+  const validSnapshot = resolveOrderItemUnitHpp(
+    { menu_id: 'menu-1', menu_name: 'Es Kopi Susu Gula Aren', unit_hpp: 7500 },
+    { selling_price: sampleMenu.selling_price, recipes: sampleMenu.recipes },
+    sampleInventory,
+    lookup
+  );
+  assert.equal(validSnapshot, 7500);
+
+  const unmatchedValid = resolveOrderItemUnitHpp(
+    { menu_id: null as unknown as string, menu_name: "80's Widow", unit_hpp: 11880 },
+    undefined,
+    sampleInventory,
+    lookup
+  );
+  assert.equal(unmatchedValid, 11880);
+
+  const unmatchedZero = resolveOrderItemUnitHpp(
+    { menu_id: null as unknown as string, menu_name: 'Cheese Roll', unit_hpp: 0 },
+    undefined,
+    sampleInventory,
+    lookup
+  );
+  assert.equal(unmatchedZero, 0);
 });
 
 

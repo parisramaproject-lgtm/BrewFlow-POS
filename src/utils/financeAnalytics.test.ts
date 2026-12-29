@@ -1077,3 +1077,147 @@ test('klaim jatah karyawan via POS: HPP item jatah dipisah dari HPP penjualan (t
   assert.equal(m.grossSalesProfit, 28000 - 5000);
   assert.equal(m.operatingNetProfit, 28000 - 5000 - 5000);
 });
+
+test('HPP order fallback lewat menu_name saat menu_id NULL dan snapshot unit_hpp rusak/0', () => {
+  const orderWithBrokenItems: OrderRecord = {
+    ...SAMPLE_ORDERS[0],
+    id: 'ord-broken-hpp',
+    order_number: 'BF-261129-098',
+    items: [
+      {
+        id: 'oi-null-menu',
+        menu_id: null as unknown as string,
+        menu_name: 'Es Kopi Susu',
+        quantity: 2,
+        unit_price: 28000,
+        unit_hpp: 0,
+        subtotal: 56000,
+      },
+      {
+        id: 'oi-corrupt-snapshot',
+        menu_id: 'menu-1',
+        menu_name: 'Es Kopi Susu',
+        quantity: 1,
+        unit_price: 28000,
+        unit_hpp: 2_964_275,
+        subtotal: 28000,
+      },
+    ],
+  };
+  const m = calculateFinanceDashboardMetrics({
+    orders: [orderWithBrokenItems],
+    purchases: [],
+    financeIncomes: [],
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+  // Resep = 20 gr x Rp 250 = Rp 5.000/cup. 2 cup fallback + 1 cup snapshot rusak = Rp 15.000.
+  assert.equal(m.salesHppCost, 15000);
+});
+
+test('sumber dana Owner Lain & Dana Talang tetap beban akrual, tetapi tidak mengurangi kas kafe', () => {
+  const paidIso = '2026-11-10T05:00:00Z';
+  const basePurchase = SAMPLE_PURCHASES[0];
+  const purchases: PurchaseRecord[] = [
+    {
+      ...basePurchase,
+      id: 'po-cafe-transfer',
+      invoice_number: 'INV-CAFE-TRANSFER',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 100000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      payment_source: 'kas_cafe',
+      paid_at: paidIso,
+      purchase_date: paidIso,
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'po-profit-cash',
+      invoice_number: 'INV-PROFIT-CASH',
+      expense_category: 'listrik_air_internet',
+      total_cost: 50000,
+      payment_method: 'cash',
+      payment_status: 'paid',
+      payment_source: 'keuntungan_cafe',
+      paid_at: paidIso,
+      purchase_date: paidIso,
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'po-owner-qris',
+      invoice_number: 'INV-OWNER-QRIS',
+      expense_category: 'listrik_air_internet',
+      total_cost: 200000,
+      payment_method: 'qris',
+      payment_status: 'paid',
+      payment_source: 'owner_lain',
+      paid_at: paidIso,
+      purchase_date: paidIso,
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'po-talang-transfer',
+      invoice_number: 'INV-TALANG-TRANSFER',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 150000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      payment_source: 'dana_talang',
+      paid_at: paidIso,
+      purchase_date: paidIso,
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'po-cafe-qris',
+      invoice_number: 'INV-CAFE-QRIS',
+      expense_category: 'pembelian_bahan_baku',
+      total_cost: 40000,
+      payment_method: 'qris',
+      payment_status: 'paid',
+      payment_source: 'kas_cafe',
+      paid_at: paidIso,
+      purchase_date: paidIso,
+      items: [],
+    },
+  ];
+
+  const m = calculateFinanceDashboardMetrics({
+    orders: SAMPLE_ORDERS,
+    purchases,
+    financeIncomes: SAMPLE_INCOMES,
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+
+  // Akrual tetap mencatat seluruh pembelian (termasuk sumber non-kas kafe).
+  assert.equal(m.totalPurchaseAccrual, 540000);
+  assert.equal(m.rawMaterialPurchases, 290000);
+  // Opex = listrik 50.000 (keuntungan cafe) + 200.000 (owner lain) = 250.000.
+  assert.equal(m.operatingExpenses, 250000);
+  // Kas keluar kafe = 100.000 + 50.000 + 40.000 = 190.000.
+  assert.equal(m.totalCashOutflow, 190000);
+  assert.deepEqual(m.expenseByPaymentMethod, {
+    QRIS: 40000,
+    Tunai: 50000,
+    'Transfer Bank': 100000,
+    'Kartu Debit': 0,
+  });
+  assert.equal(m.expenseByPaymentMethodTotal, 190000);
+  assert.equal(m.expenseByPaymentMethodTotal, m.totalCashOutflow);
+  assert.equal(m.netCashFlow, m.totalCashInflow - 190000);
+
+  // Saldo QRIS & Tunai tidak mengurangi pembelian Owner Lain/Dana Talang.
+  assert.equal(m.cashMethodBalances.qris.periodOutflow, 40000);
+  assert.equal(m.cashMethodBalances.cash.periodOutflow, 50000);
+  assert.equal(m.cashMethodBalances.qris.endingBalance, 61600 - 40000);
+
+  // Laba kafe tetap akrual: omzet ex-pajak 56.000 + catering 300.000 - HPP 10.000 - opex 250.000.
+  assert.equal(m.cafeProfit, 56000 + 300000 - 10000 - 250000);
+});

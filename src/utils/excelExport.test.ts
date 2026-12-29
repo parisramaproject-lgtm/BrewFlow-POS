@@ -751,3 +751,115 @@ test('ekspor keuangan periodik memuat ringkasan keuntungan kafe, metode bayar, t
   assert.equal(talanganSheet.rows[0]['No. Invoice'], 'INV-EXP-OCT');
   assert.equal(talanganSheet.rows[0]['Nominal Talangan (Rp)'], 50000);
 });
+
+test('laporan bulanan mengecualikan Owner Lain/Dana Talang dari kas keluar & memakai fallback HPP nama menu', () => {
+  const iso = new Date(2026, 10, 15, 10, 0, 0).toISOString();
+  const menu: (typeof INITIAL_MENUS)[number] = {
+    ...INITIAL_MENUS[0],
+    id: 'menu-fallback',
+    name: 'Es Kopi Fallback',
+    recipes: [
+      {
+        id: 'rec-fallback',
+        menu_id: 'menu-fallback',
+        inventory_item_id: INITIAL_INVENTORY[0].id,
+        quantity_needed: 20,
+      },
+    ],
+  };
+  const order = {
+    ...INITIAL_ORDERS[0],
+    id: 'ord-fallback-report',
+    order_number: 'BF-261115-777',
+    status: 'completed' as const,
+    payment_method: 'qris' as const,
+    subtotal: 56000,
+    discount_amount: 0,
+    tax_amount: 0,
+    total_amount: 56000,
+    created_at: iso,
+    items: [
+      {
+        id: 'oi-fallback-report',
+        menu_id: null as unknown as string,
+        menu_name: 'Es Kopi Fallback',
+        quantity: 2,
+        unit_price: 28000,
+        unit_hpp: 0,
+        subtotal: 56000,
+      },
+    ],
+  };
+  const basePurchase = INITIAL_PURCHASES[0];
+  const purchases = [
+    {
+      ...basePurchase,
+      id: 'po-report-owner',
+      invoice_number: 'INV-REPORT-OWNER',
+      expense_category: 'listrik_air_internet' as const,
+      total_cost: 200000,
+      payment_method: 'qris' as const,
+      payment_status: 'paid' as const,
+      payment_source: 'owner_lain' as const,
+      paid_at: iso,
+      purchase_date: iso,
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'po-report-talang',
+      invoice_number: 'INV-REPORT-TALANG',
+      expense_category: 'pembelian_bahan_baku' as const,
+      total_cost: 150000,
+      payment_method: 'transfer' as const,
+      payment_status: 'paid' as const,
+      payment_source: 'dana_talang' as const,
+      paid_at: iso,
+      purchase_date: iso,
+      items: [],
+    },
+    {
+      ...basePurchase,
+      id: 'po-report-cafe-cash',
+      invoice_number: 'INV-REPORT-CAFE-CASH',
+      expense_category: 'listrik_air_internet' as const,
+      total_cost: 50000,
+      payment_method: 'cash' as const,
+      payment_status: 'paid' as const,
+      payment_source: 'kas_cafe' as const,
+      paid_at: iso,
+      purchase_date: iso,
+      items: [],
+    },
+  ];
+
+  const report = buildMonthlyOwnerReportData({
+    yearMonth: '2026-11',
+    orders: [order],
+    menus: [menu],
+    inventory: INITIAL_INVENTORY,
+    purchases,
+    financeIncomes: [],
+    pettyCashTransactions: [],
+    opnameLogs: [],
+    employeeAllowances: [],
+  });
+
+  // HPP fallback lewat nama menu: 20 x harga bahan pertama = 5.000/cup -> 10.000.
+  const expectedUnitHpp = Math.round(INITIAL_INVENTORY[0].last_purchase_price * 20);
+  assert.equal(report.metrics.soldHppCost, expectedUnitHpp * 2);
+  // Hanya pembelian kas kafe yang mengurangi kas & masuk pengeluaran per metode.
+  assert.equal(report.metrics.totalCashOutflow, 50000);
+  assert.deepEqual(report.metrics.expenseByPaymentMethod, {
+    QRIS: 0,
+    Tunai: 50000,
+    'Transfer Bank': 0,
+    'Kartu Debit': 0,
+  });
+  assert.equal(report.metrics.expenseByPaymentMethodTotal, 50000);
+  assert.equal(report.metrics.cashMethodBalances.qris.periodOutflow, 0);
+  assert.equal(report.metrics.cashMethodBalances.cash.periodOutflow, 50000);
+  // Beban akrual tetap mencakup Owner Lain (200.000) + kas kafe (50.000).
+  assert.equal(report.metrics.otherOperatingExpenses, 250000);
+  assert.equal(report.metrics.cafeProfit, 56000 - expectedUnitHpp * 2 - 250000);
+});

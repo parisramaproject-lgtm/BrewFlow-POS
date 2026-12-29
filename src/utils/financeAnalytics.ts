@@ -21,7 +21,7 @@ import {
   resolvePurchasePaymentStatus,
 } from './expenseTempo';
 import { resolvePettyCashApprovalStatus } from './pettyCash';
-import { resolveOrderItemUnitHpp } from './posCalculations';
+import { buildMenuHppLookup, resolveOrderItemUnitHpp } from './posCalculations';
 import {
   getEffectiveStockQuantity,
   getPurchaseLineNetTotal,
@@ -328,6 +328,7 @@ export interface CashBalancePurchaseInput {
   payment_status?: ExpensePaymentStatus;
   payment_method?: ExpensePaymentMethod;
   settlement_payment_method?: ExpensePaymentMethod;
+  payment_source?: ExpenseFundingSource;
   paid_at?: string;
   purchase_date: string;
 }
@@ -690,12 +691,31 @@ export function resolvePurchaseSettlementMethod(
 }
 
 /**
+ * Sumber dana yang bukan kas kafe: `owner_lain` (dana pribadi/partner owner)
+ * dan `dana_talang` (ditalangi pihak lain). Pembelian dari sumber ini tetap
+ * menjadi beban/laba akrual, tetapi TIDAK mengurangi kas kafe (arus kas,
+ * pengeluaran per metode, dan saldo QRIS/Tunai).
+ */
+const NON_CAFE_CASH_FUNDING_SOURCES: ReadonlySet<ExpenseFundingSource> = new Set([
+  'owner_lain',
+  'dana_talang',
+]);
+
+export function isCafeCashOutflowPurchase(
+  purchase: Pick<PurchaseRecord, 'payment_source'>
+): boolean {
+  return !NON_CAFE_CASH_FUNDING_SOURCES.has(resolvePurchasePaymentSource(purchase));
+}
+
+/**
  * Pengeluaran kafe per metode bayar untuk periode terpilih.
- * Hanya transaksi pembayaran riil yang sudah dibayar:
- * - seluruh pembelian (stok, aset, operasional) dengan status lunas, pada tanggal
- *   `paid_at || purchase_date` (pembelian tempo masuk bulan/metode penyelesaian);
+ * Hanya transaksi pembayaran riil yang sudah dibayar dari kas kafe:
+ * - pembelian (stok, aset, operasional) dengan status lunas dan sumber dana
+ *   kas cafe/keuntungan cafe, pada tanggal `paid_at || purchase_date`
+ *   (pembelian tempo masuk bulan/metode penyelesaian);
  * - pengeluaran petty cash non-ditolak (masuk Tunai).
- * Pembelian hasil konfirmasi petty cash dikecualikan agar tidak dihitung dobel.
+ * Pembelian hasil konfirmasi petty cash dikecualikan agar tidak dihitung dobel;
+ * pembelian dari Owner Lain/Dana Talang tidak dihitung sebagai kas keluar kafe.
  * Jumlah seluruh bucket = `totalCashOutflow`.
  */
 export function summarizeExpensesByPaymentMethod(params: {
@@ -710,6 +730,7 @@ export function summarizeExpensesByPaymentMethod(params: {
 
   for (const purchase of purchases) {
     if (isPettyCashLinkedPurchaseRecord(purchase, pettyCashRefSet)) continue;
+    if (!isCafeCashOutflowPurchase(purchase)) continue;
     if (resolvePurchasePaymentStatus(purchase) !== 'paid') continue;
     if (!isTimestampInFinancePeriod(resolvePurchasePaymentDate(purchase), filter)) continue;
     const label = resolveExpensePaymentMethodLabel(resolvePurchaseSettlementMethod(purchase));
@@ -966,6 +987,7 @@ export function calculateCashMethodEndingBalances(
   for (const purchase of ledger.purchases) {
     const refKey = (purchase.invoice_number ?? '').trim().toUpperCase();
     if (refKey && pettyCashRefSet.has(refKey)) continue;
+    if (!isCafeCashOutflowPurchase(purchase)) continue;
     if (resolvePurchasePaymentStatus(purchase) !== 'paid') continue;
     const method = resolvePurchaseSettlementMethod(purchase);
     if (method !== 'qris' && method !== 'cash') continue;
@@ -1090,6 +1112,7 @@ export function calculateFinanceDashboardMetrics(params: {
 
   // Menu lookup untuk fallback HPP item yang tidak punya snapshot `unit_hpp` valid.
   const menuById = new Map(params.menus.map((menu) => [menu.id, menu]));
+  const menuHppLookup = buildMenuHppLookup(params.menus);
 
   const completedOrderNumbers = new Set(completedOrders.map((o) => o.order_number));
 
@@ -1124,7 +1147,8 @@ export function calculateFinanceDashboardMetrics(params: {
       const unitHpp = resolveOrderItemUnitHpp(
         item,
         menuById.get(item.menu_id),
-        params.inventory
+        params.inventory,
+        menuHppLookup
       );
       salesHppCost += unitHpp * (Number(item.quantity) || 0);
     }
@@ -1229,6 +1253,7 @@ export function calculateFinanceDashboardMetrics(params: {
   // Data lama tanpa `paid_at` memakai `purchase_date` sebagai fallback.
   for (const p of params.purchases) {
     if (isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)) continue;
+    if (!isCafeCashOutflowPurchase(p)) continue;
     if (resolvePurchasePaymentStatus(p) !== 'paid') continue;
     if (!isTimestampInFinancePeriod(resolvePurchasePaymentDate(p), filter)) continue;
     totalCashOutflowFromPaidPurchases += Math.max(0, Math.round(Number(p.total_cost) || 0));

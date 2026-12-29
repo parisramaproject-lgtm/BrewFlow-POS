@@ -822,8 +822,9 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                   })}
                 </dl>
                 <p className="border-t border-[#E5E7EB] pt-2 text-[11px] text-[#6B7280]">
-                  Hanya pembelian sudah dibayar (termasuk tempo yang diselesaikan bulan ini) +
-                  petty cash. HPP Penjualan &amp; Jatah Karyawan tidak termasuk.
+                  Hanya pembelian kas kafe/keuntungan kafe yang sudah dibayar (termasuk tempo yang
+                  diselesaikan bulan ini) + petty cash; Owner Lain &amp; Dana Talang tidak dihitung.
+                  HPP Penjualan &amp; Jatah Karyawan tidak termasuk.
                 </p>
               </div>
 
@@ -932,9 +933,9 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                   9. Saldo Akhir QRIS &amp; Tunai (Per Bulan)
                 </h3>
                 <p className="mt-0.5 text-[11px] text-[#6B7280]">
-                  Kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah dibayar
-                  per metode khusus bulan laporan ini. Bukan akumulasi saldo bulan sebelumnya.
-                  Tunai termasuk petty cash.
+                  Kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran kas kafe yang
+                  sudah dibayar per metode khusus bulan laporan ini. Bukan akumulasi saldo bulan
+                  sebelumnya. Tunai termasuk petty cash. Owner Lain &amp; Dana Talang dikecualikan.
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
