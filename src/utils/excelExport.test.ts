@@ -863,3 +863,119 @@ test('laporan bulanan mengecualikan Owner Lain/Dana Talang dari kas keluar & mem
   assert.equal(report.metrics.otherOperatingExpenses, 250000);
   assert.equal(report.metrics.cafeProfit, 56000 - expectedUnitHpp * 2 - 250000);
 });
+
+test('ekspor keuangan periodik menarik rincian pengeluaran petty cash sesuai periode', () => {
+  const nov10 = new Date(2026, 10, 10, 9, 0, 0).toISOString();
+  const nov15 = new Date(2026, 10, 15, 12, 0, 0).toISOString();
+  const nov16 = new Date(2026, 10, 16, 12, 0, 0).toISOString();
+  const nov17 = new Date(2026, 10, 17, 12, 0, 0).toISOString();
+  const oct20 = new Date(2026, 9, 20, 12, 0, 0).toISOString();
+  const recorded = {
+    recorded_by_id: 'cashier-1',
+    recorded_by_name: 'Kasir Shift Pagi',
+    recorded_by_role: 'cashier' as const,
+  };
+
+  const data = buildFinanceExcelData({
+    orders: [],
+    menus: INITIAL_MENUS,
+    inventory: INITIAL_INVENTORY,
+    purchases: [],
+    financeIncomes: [],
+    pettyCashTransactions: [
+      {
+        ...recorded,
+        id: 'pc-period-topup',
+        reference_number: 'PC-261110-000',
+        entry_type: 'topup',
+        category: 'lainnya',
+        title: 'Isi Ulang Kas Kecil',
+        amount: 100000,
+        transaction_date: nov10,
+        finance_approval_status: 'confirmed',
+      },
+      {
+        ...recorded,
+        id: 'pc-period-confirmed',
+        reference_number: 'PC-261115-001',
+        entry_type: 'expense',
+        category: 'es_batu_air',
+        title: 'Es Batu Kristal',
+        recipient: 'Toko Sumber Es',
+        amount: 40000,
+        transaction_date: nov15,
+        finance_approval_status: 'confirmed',
+      },
+      {
+        ...recorded,
+        id: 'pc-period-pending',
+        reference_number: 'PC-261116-001',
+        entry_type: 'expense',
+        category: 'utilitas_darurat',
+        title: 'Gas LPG',
+        amount: 10000,
+        transaction_date: nov16,
+        finance_approval_status: 'pending',
+      },
+      {
+        ...recorded,
+        id: 'pc-period-rejected',
+        reference_number: 'PC-261117-001',
+        entry_type: 'expense',
+        category: 'lainnya',
+        title: 'Pengeluaran Ditolak',
+        amount: 5000,
+        transaction_date: nov17,
+        finance_approval_status: 'rejected',
+      },
+      {
+        ...recorded,
+        id: 'pc-period-oct',
+        reference_number: 'PC-261020-001',
+        entry_type: 'expense',
+        category: 'es_batu_air',
+        title: 'Es Batu Oktober',
+        amount: 25000,
+        transaction_date: oct20,
+        finance_approval_status: 'confirmed',
+      },
+    ],
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+  });
+
+  const pettySheet = data.sheets.find((s) => s.name === 'Petty Cash');
+  assert.ok(pettySheet);
+  // 4 transaksi November (rejected tetap tampil dengan status), transaksi Oktober tidak ikut.
+  assert.equal(pettySheet.rows.length, 4);
+  assert.deepEqual(
+    pettySheet.rows.map((r) => r['No. Ref']),
+    ['PC-261117-001', 'PC-261116-001', 'PC-261115-001', 'PC-261110-000']
+  );
+  const confirmedExpense = pettySheet.rows.find((r) => r['No. Ref'] === 'PC-261115-001');
+  assert.equal(confirmedExpense?.Jenis, 'Pengeluaran Petty Cash');
+  assert.equal(confirmedExpense?.Kategori, 'Es Batu & Air Galon');
+  assert.equal(confirmedExpense?.['Deskripsi / Keperluan'], 'Es Batu Kristal (Toko Sumber Es)');
+  assert.equal(confirmedExpense?.['Nominal (Rp)'], 40000);
+  assert.equal(confirmedExpense?.['Status Approval'], 'Disetujui');
+
+  const pendingExpense = pettySheet.rows.find((r) => r['No. Ref'] === 'PC-261116-001');
+  assert.equal(pendingExpense?.['Status Approval'], 'Menunggu Konfirmasi');
+  const rejectedExpense = pettySheet.rows.find((r) => r['No. Ref'] === 'PC-261117-001');
+  assert.equal(rejectedExpense?.['Status Approval'], 'Ditolak');
+  const topUp = pettySheet.rows.find((r) => r['No. Ref'] === 'PC-261110-000');
+  assert.equal(topUp?.Jenis, 'Top-Up / Isi Ulang');
+  assert.equal(topUp?.Kategori, 'Isi Ulang Kas Kecil');
+
+  // Ringkasan tetap memakai pengeluaran petty cash non-ditolak (40.000 + 10.000).
+  const summary = data.sheets[0].rows;
+  assert.ok(
+    summary.some(
+      (r) =>
+        r.Keterangan === 'Pengeluaran Petty Cash Kasir (Rp)' &&
+        r.Nilai === 50000
+    )
+  );
+  assert.equal(data.recordCount, 4);
+  assert.match(data.summaryText, /4 transaksi petty cash/);
+});

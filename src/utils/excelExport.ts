@@ -60,6 +60,7 @@ import {
   calculateMonthlyPettyCashSummary,
   getPettyCashCategoryLabel,
   isShiftOpeningPettyCashTransaction,
+  resolvePettyCashApprovalStatus,
   type MonthlyPettyCashWeekSlice,
   type PettyCashCategorySummary,
 } from './pettyCash';
@@ -868,6 +869,9 @@ export function buildFinanceExcelData(params: {
   const filteredAllowances = employeeAllowances.filter((a) =>
     isIsoDateInRange(a.consumed_at, startDate, endDate)
   );
+  const filteredPettyCash = pettyCashTransactions
+    .filter((tx) => isIsoDateInRange(tx.transaction_date, startDate, endDate))
+    .sort((a, b) => new Date(b.transaction_date).getTime() - new Date(a.transaction_date).getTime());
 
   // Data penuh (bukan hanya rentang) diberikan agar metrik bisa memfilter sendiri
   // periode sekaligus menghitung tunggakan invoice & talangan Owner bulan sebelumnya.
@@ -1049,6 +1053,37 @@ export function buildFinanceExcelData(params: {
     Catatan: inc.notes || '',
   }));
 
+  const pettyCashRows: Array<Record<string, string | number>> = filteredPettyCash.map((tx) => {
+    const isShiftOpening = isShiftOpeningPettyCashTransaction(tx);
+    const approvalStatus = resolvePettyCashApprovalStatus(tx);
+    return {
+      'Tanggal & Jam': formatDateTimeId(tx.transaction_date),
+      'No. Ref': tx.reference_number,
+      Jenis:
+        tx.entry_type === 'topup'
+          ? isShiftOpening
+            ? 'Modal Awal Shift'
+            : 'Top-Up / Isi Ulang'
+          : 'Pengeluaran Petty Cash',
+      Kategori:
+        tx.entry_type === 'topup'
+          ? isShiftOpening
+            ? 'Modal Awal Buka Shift'
+            : 'Isi Ulang Kas Kecil'
+          : getPettyCashCategoryLabel(tx.category),
+      'Deskripsi / Keperluan': tx.recipient ? `${tx.title} (${tx.recipient})` : tx.title,
+      'Nominal (Rp)': Math.max(0, Math.round(Number(tx.amount) || 0)),
+      'Status Approval':
+        approvalStatus === 'confirmed'
+          ? 'Disetujui'
+          : approvalStatus === 'rejected'
+            ? 'Ditolak'
+            : 'Menunggu Konfirmasi',
+      'Kasir / Pencatat': tx.recorded_by_name,
+      Catatan: tx.notes || tx.receipt_note || '-',
+    };
+  });
+
   const purchaseSheet = purchasingExport.sheets.find((s) => s.name === 'Daftar Pembelian');
   const detailSheet = purchasingExport.sheets.find((s) => s.name === 'Detail Item Pembelian');
 
@@ -1060,13 +1095,18 @@ export function buildFinanceExcelData(params: {
       { name: 'Pemasukan Non-Penjualan', rows: manualIncomeRows },
       { name: 'Pembelian & Pengeluaran', rows: purchaseSheet?.rows ?? [] },
       { name: 'Detail Item Pembelian', rows: detailSheet?.rows ?? [] },
+      { name: 'Petty Cash', rows: pettyCashRows },
       {
         name: 'Talangan Owner',
         rows: buildOwnerAdvanceSheetRows(metrics.unpaidOwnerAdvancesByPayer),
       },
     ],
-    recordCount: filteredOrders.length + filteredIncomes.length + filteredPurchases.length,
-    summaryText: `${filteredOrders.length} penjualan kasir, ${filteredIncomes.length} pemasukan non-penjualan, dan ${filteredPurchases.length} transaksi pembelian/pengeluaran`,
+    recordCount:
+      filteredOrders.length +
+      filteredIncomes.length +
+      filteredPurchases.length +
+      filteredPettyCash.length,
+    summaryText: `${filteredOrders.length} penjualan kasir, ${filteredIncomes.length} pemasukan non-penjualan, ${filteredPurchases.length} transaksi pembelian/pengeluaran, dan ${filteredPettyCash.length} transaksi petty cash`,
   };
 }
 
