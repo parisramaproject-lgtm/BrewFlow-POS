@@ -132,29 +132,104 @@ export function calculateMenuHpp(
   };
 }
 
+export type MenuHppLookupItem = Pick<MenuItem, 'name' | 'selling_price' | 'recipes'>;
+
+/**
+ * Normalisasi nama menu untuk pencocokan item pesanan lama/migrasi:
+ * huruf kecil, hanya angka & huruf (spasi, tanda baca, dan apostrof diabaikan).
+ * Contoh: "Nasi 80's" -> "nasi80s" = "Nasi 80s"; "Long bLack" -> "longblack" = "Longblack".
+ */
+export function normalizeMenuNameKey(name?: string | null): string {
+  return String(name ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+/**
+ * Alias nama menu historis (hasil migrasi) ke nama menu saat ini.
+ * Kunci & nilai sudah dalam bentuk `normalizeMenuNameKey`.
+ * Nama menu yang cocok persis selalu diprioritaskan sebelum alias.
+ */
+const MENU_NAME_ALIAS_KEYS: Readonly<Record<string, string>> = {
+  '80ssunrice': '80ssunrise',
+  espressoshoot: 'espresso',
+  kacangmetepanggang: 'kacangmete',
+  leachytea: 'lycheetea',
+  lechycano: 'lycheecano',
+  matchalatte: 'matchalatte80s',
+  matchastrawberry: 'matchastrawberry80s',
+  mineral: 'airmineral',
+  mountblanc: 'montblanc',
+};
+
+/** Indeks nama menu -> menu, dibangun sekali per perhitungan laporan. */
+export function buildMenuHppLookup(
+  menus: MenuHppLookupItem[]
+): Map<string, MenuHppLookupItem> {
+  const lookup = new Map<string, MenuHppLookupItem>();
+  for (const menu of menus) {
+    const key = normalizeMenuNameKey(menu.name);
+    if (key && !lookup.has(key)) {
+      lookup.set(key, menu);
+    }
+  }
+  return lookup;
+}
+
+/** Cari menu untuk item pesanan yang `menu_id`-nya kosong/NULL berdasarkan `menu_name`. */
+export function findMenuForOrderItemName(
+  lookup: ReadonlyMap<string, MenuHppLookupItem>,
+  menuName?: string | null
+): MenuHppLookupItem | undefined {
+  const key = normalizeMenuNameKey(menuName);
+  if (!key) return undefined;
+  const exact = lookup.get(key);
+  if (exact) return exact;
+  const aliasKey = MENU_NAME_ALIAS_KEYS[key];
+  return aliasKey ? lookup.get(aliasKey) : undefined;
+}
+
+const CORRUPT_SNAPSHOT_MULTIPLIER = 25;
+const CORRUPT_SNAPSHOT_MIN_OVERAGE = 500_000;
+
 /**
  * Satu-satunya sumber kebenaran HPP per item pesanan untuk semua laporan
  * (Dashboard, Keuangan, Laporan Bulanan):
- * 1. Pakai snapshot `item.unit_hpp` saat checkout BILA nilainya valid (> 0).
- *    Nilai 0 / kosong / negatif dianggap snapshot tidak tersedia (mis. order lama
- *    sebelum kolom `unit_hpp` ada atau data hasil hydration yang terpotong).
+ * 1. Pakai snapshot `item.unit_hpp` saat checkout BILA nilainya valid (> 0) dan
+ *    wajar terhadap resep menu saat ini. Nilai 0 / kosong / negatif, atau snapshot
+ *    yang jauh di atas resep (mis. data migrasi rusak ±Rp 2,96 juta/cup), dianggap
+ *    tidak valid dan dihitung ulang dari resep.
  * 2. Fallback hitung dari resep menu × harga beli terakhir bahan (`calculateMenuHpp`).
- * 3. Bila menu sudah tidak ada, HPP dianggap 0.
+ *    Bila `menu_id` kosong/NULL, menu dicari dari `menu_name` (lihat alias di atas).
+ * 3. Bila menu sudah tidak ada dan snapshot valid, snapshot tetap dipakai;
+ *    bila snapshot juga tidak valid, HPP dianggap 0.
  */
 export function resolveOrderItemUnitHpp(
-  item: Pick<OrderItemRecord, 'unit_hpp' | 'menu_id'>,
+  item: Pick<OrderItemRecord, 'unit_hpp' | 'menu_id' | 'menu_name'>,
   menu: Pick<MenuItem, 'selling_price' | 'recipes'> | undefined,
-  inventoryItems: InventoryItem[]
+  inventoryItems: InventoryItem[],
+  fallbackMenuLookup?: ReadonlyMap<string, MenuHppLookupItem>
 ): number {
+  const matchedMenu =
+    menu ?? (fallbackMenuLookup ? findMenuForOrderItemName(fallbackMenuLookup, item.menu_name) : undefined);
+
+  const fallbackHpp = matchedMenu
+    ? calculateMenuHpp(matchedMenu.selling_price, matchedMenu.recipes, inventoryItems).totalHpp
+    : 0;
+
   if (
     typeof item.unit_hpp === 'number' &&
     Number.isFinite(item.unit_hpp) &&
     item.unit_hpp > 0
   ) {
-    return item.unit_hpp;
+    const snapshotLooksCorrupt =
+      fallbackHpp > 0 &&
+      item.unit_hpp >
+        Math.max(fallbackHpp * CORRUPT_SNAPSHOT_MULTIPLIER, fallbackHpp + CORRUPT_SNAPSHOT_MIN_OVERAGE);
+    if (!snapshotLooksCorrupt) return item.unit_hpp;
   }
-  if (!menu) return 0;
-  return calculateMenuHpp(menu.selling_price, menu.recipes, inventoryItems).totalHpp;
+
+  return fallbackHpp;
 }
 
 export function calculateOpnameVariance(systemStock: number, actualStock: number): number {

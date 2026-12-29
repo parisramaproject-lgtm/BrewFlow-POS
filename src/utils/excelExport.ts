@@ -43,6 +43,7 @@ import {
   EXPENSE_PAYMENT_METHOD_ORDER,
   getFinanceIncomeCategory,
   getFinanceIncomeCategoryLabel,
+  isCafeCashOutflowPurchase,
   isOrderCancelled,
   isOrderRevenueEligible,
   isPettyCashLinkedPurchaseRecord,
@@ -62,7 +63,11 @@ import {
   type MonthlyPettyCashWeekSlice,
   type PettyCashCategorySummary,
 } from './pettyCash';
-import { calculateMenuHpp, resolveOrderItemUnitHpp } from './posCalculations';
+import {
+  buildMenuHppLookup,
+  calculateMenuHpp,
+  resolveOrderItemUnitHpp,
+} from './posCalculations';
 
 export type ExportPeriodPreset =
   | 'today'
@@ -1240,7 +1245,7 @@ export interface MonthlyOwnerReportMetrics {
   // Saldo akhir QRIS & Tunai bulan laporan (per bulan, bukan akumulasi lintas bulan)
   cashMethodBalances: CashMethodEndingBalances;
   // Arus Kas
-  totalCashOutflow: number; // pembelian yang sudah dibayar + pettyCashExpenseTotal
+  totalCashOutflow: number; // pembelian kas kafe yang sudah dibayar + pettyCashExpenseTotal
   estimatedNetCashFlow: number; // totalCashInflow - totalCashOutflow
   // Stok & Opname
   totalInventoryItems: number;
@@ -1316,6 +1321,7 @@ export function buildMonthlyOwnerReportData(params: {
   const cancelledOrders = monthOrders.filter((o) => isOrderCancelled(o));
 
   const menuById = new Map(menus.map((m) => [m.id, m]));
+  const menuHppLookup = buildMenuHppLookup(menus);
   // Employee Meal & Drink Allowances in month (dihitung lebih awal agar HPP item
   // yang ditanggung jatah pada order POS bisa dipisahkan dari HPP penjualan).
   const allowanceSummary = summarizeMonthlyEmployeeAllowances(employeeAllowances, yearMonth);
@@ -1352,7 +1358,7 @@ export function buildMonthlyOwnerReportData(params: {
     let orderHpp = 0;
     for (const item of order.items) {
       orderHpp +=
-        resolveOrderItemUnitHpp(item, menuById.get(item.menu_id), inventory) *
+        resolveOrderItemUnitHpp(item, menuById.get(item.menu_id), inventory, menuHppLookup) *
         (Number(item.quantity) || 0);
     }
     orderHpp = Math.round(orderHpp);
@@ -1584,6 +1590,7 @@ export function buildMonthlyOwnerReportData(params: {
   // untuk data lama. Pembelian tempo yang belum lunas tidak mengurangi kas sama sekali.
   const totalPaidPurchaseNet = purchases.reduce((sum, po) => {
     if (isPettyCashLinkedPurchase(po)) return sum;
+    if (!isCafeCashOutflowPurchase(po)) return sum;
     if (resolvePurchasePaymentStatus(po) !== 'paid') return sum;
     if (!isIsoDateInRange(po.paid_at || po.purchase_date, startDate, endDate)) return sum;
     return sum + Math.max(0, Math.round(Number(po.total_cost) || 0));
@@ -1601,9 +1608,10 @@ export function buildMonthlyOwnerReportData(params: {
     allowanceSummary.totalHppCost;
   const cafeProfit = cafeGrossProfit - cafeOperatingExpenses;
 
-  // Pengeluaran per metode bayar untuk bulan terpilih: seluruh pembelian yang
-  // sudah dibayar pada bulan tersebut (termasuk tempo bulan lalu yang lunas) +
-  // petty cash non-ditolak (masuk Tunai). Total = totalCashOutflow.
+  // Pengeluaran per metode bayar untuk bulan terpilih: pembelian dari kas kafe/
+  // keuntungan cafe yang sudah dibayar pada bulan tersebut (termasuk tempo bulan
+  // lalu yang lunas) + petty cash non-ditolak (masuk Tunai). Total = totalCashOutflow.
+  // Pembelian dari Owner Lain/Dana Talang tidak dihitung sebagai kas keluar kafe.
   const monthPeriodFilter: FinancePeriodFilter = {
     preset: 'custom_range',
     startDate,

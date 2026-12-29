@@ -10,6 +10,7 @@ import {
   getFundingSourceLabel,
   matchesExpenseStatusFilter,
   parseExpenseFundingSource,
+  resolveEditedSettlementPaymentMethod,
   resolvePurchasePayeeType,
   resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
@@ -187,6 +188,25 @@ test('applyTempoStatusUpdate transitions cleanly between unpaid and paid with cu
   assert.equal(reverted.settlement_notes, undefined);
 });
 
+test('applyTempoStatusUpdate memaksa paid_at = purchase_date untuk pembelian langsung lunas', () => {
+  const cashPurchase = makePurchase({
+    payment_term: 'cash_immediate',
+    payment_status: 'paid',
+    payment_method: 'qris',
+    purchase_date: '2026-11-20T08:00:00.000Z',
+    paid_at: '2026-12-28T05:00:00.000Z',
+  });
+  const updated = applyTempoStatusUpdate(cashPurchase, {
+    nextStatus: 'paid',
+    settlementPaymentMethod: 'qris',
+    paidAtIso: '2026-12-28T05:00:00.000Z',
+    actorName: 'Owner Test',
+  });
+  assert.equal(updated.payment_term, 'cash_immediate');
+  assert.equal(updated.paid_at, '2026-11-20T08:00:00.000Z');
+  assert.equal(updated.settlement_payment_method, 'qris');
+});
+
 test('calculateFundingSourceSummary aggregates all 4 funding sources and paid/unpaid splits accurately', () => {
   assert.equal(parseExpenseFundingSource('dana_talang'), 'dana_talang');
   assert.equal(parseExpenseFundingSource('keuntungan_cafe'), 'keuntungan_cafe');
@@ -241,4 +261,91 @@ test('matchesExpenseStatusFilter and buildDueDateOffset work deterministically',
 
   assert.equal(matchesExpenseStatusFilter(cashPo, 'cash_paid', now), true);
   assert.equal(matchesExpenseStatusFilter(cashPo, 'tempo_unpaid', now), false);
+});
+
+test('resolveEditedSettlementPaymentMethod menyinkronkan metode settlement saat metode bayar berubah', () => {
+  const immediateTransfer = makePurchase({
+    payment_term: 'cash_immediate',
+    payment_status: 'paid',
+    payment_method: 'transfer',
+    settlement_payment_method: 'transfer',
+  });
+
+  // Metode diubah transfer -> qris: settlement wajib ikut berubah.
+  assert.equal(
+    resolveEditedSettlementPaymentMethod({
+      existing: immediateTransfer,
+      nextPaymentMethod: 'qris',
+      nextPaymentTerm: 'cash_immediate',
+      nextPaymentStatus: 'paid',
+    }),
+    'qris'
+  );
+
+  // Metode tidak berubah: settlement lama dipertahankan.
+  assert.equal(
+    resolveEditedSettlementPaymentMethod({
+      existing: immediateTransfer,
+      nextPaymentMethod: 'transfer',
+      nextPaymentTerm: 'cash_immediate',
+      nextPaymentStatus: 'paid',
+    }),
+    'transfer'
+  );
+
+  // Data lama tidak sinkron (qris tapi settlement transfer) dirapikan saat disimpan.
+  const staleImmediate = makePurchase({
+    payment_term: 'cash_immediate',
+    payment_status: 'paid',
+    payment_method: 'qris',
+    settlement_payment_method: 'transfer',
+  });
+  assert.equal(
+    resolveEditedSettlementPaymentMethod({
+      existing: staleImmediate,
+      nextPaymentMethod: 'qris',
+      nextPaymentTerm: 'cash_immediate',
+      nextPaymentStatus: 'paid',
+    }),
+    'qris'
+  );
+
+  // Pembelian tempo yang sudah lunas mempertahankan metode settlement asli
+  // bila metode pembayaran tidak diubah (mis. transfer -> lunas via debit).
+  const tempoSettledDebit = makePurchase({
+    payment_term: 'tempo',
+    payment_status: 'paid',
+    payment_method: 'transfer',
+    settlement_payment_method: 'debit',
+    due_date: '2026-12-05',
+  });
+  assert.equal(
+    resolveEditedSettlementPaymentMethod({
+      existing: tempoSettledDebit,
+      nextPaymentMethod: 'transfer',
+      nextPaymentTerm: 'tempo',
+      nextPaymentStatus: 'paid',
+    }),
+    'debit'
+  );
+  assert.equal(
+    resolveEditedSettlementPaymentMethod({
+      existing: tempoSettledDebit,
+      nextPaymentMethod: 'qris',
+      nextPaymentTerm: 'tempo',
+      nextPaymentStatus: 'paid',
+    }),
+    'qris'
+  );
+
+  // Belum dibayar tidak punya settlement method.
+  assert.equal(
+    resolveEditedSettlementPaymentMethod({
+      existing: tempoSettledDebit,
+      nextPaymentMethod: 'qris',
+      nextPaymentTerm: 'tempo',
+      nextPaymentStatus: 'unpaid',
+    }),
+    undefined
+  );
 });

@@ -125,6 +125,7 @@ import {
   getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
+  resolveEditedSettlementPaymentMethod,
   resolvePurchasePayeeType,
   resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
@@ -4452,7 +4453,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         input.payment_status ?? (paymentTerm === 'tempo' ? 'unpaid' : 'paid');
       const paymentSource: ExpenseFundingSource = input.payment_source ?? 'kas_cafe';
       const resolvedPaidAt =
-        paymentStatus === 'paid' ? input.paid_at ?? resolvedPurchaseDate : undefined;
+        paymentStatus === 'paid'
+          ? paymentTerm === 'cash_immediate'
+            ? resolvedPurchaseDate
+            : input.paid_at ?? resolvedPurchaseDate
+          : undefined;
       const explicitPaidBy = input.paid_by_name?.trim() || undefined;
       const record: PurchaseRecord = {
         id: `po-${Date.now()}`,
@@ -5364,14 +5369,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ? input.patch.paid_by_name.trim() || undefined
           : existing.paid_by_name;
       const nowIso = new Date().toISOString();
+      const nextPurchaseDate = input.patch.purchase_date
+        ? new Date(input.patch.purchase_date).toISOString()
+        : existing.purchase_date;
       const updatedPurchase: PurchaseRecord = {
         ...existing,
         expense_category: input.patch.expense_category,
         supplier_name: input.patch.supplier_name.trim() || existing.supplier_name,
         invoice_number: nextInvoiceNumber,
-        purchase_date: input.patch.purchase_date
-          ? new Date(input.patch.purchase_date).toISOString()
-          : existing.purchase_date,
+        purchase_date: nextPurchaseDate,
         payment_method: input.patch.payment_method,
         payment_source: nextPaymentSource,
         purchase_channel: channel,
@@ -5391,16 +5397,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         due_date: nextDueDate,
         paid_at:
           nextPaymentStatus === 'paid'
-            ? existing.paid_at ?? nowIso
+            ? nextPaymentTerm === 'cash_immediate'
+              ? nextPurchaseDate
+              : existing.paid_at ?? nowIso
             : undefined,
         paid_by_name:
           nextPaymentStatus === 'paid'
             ? explicitPaidBy ?? input.actor.name
             : explicitPaidBy,
-        settlement_payment_method:
-          nextPaymentStatus === 'paid'
-            ? existing.settlement_payment_method ?? input.patch.payment_method
-            : undefined,
+        settlement_payment_method: resolveEditedSettlementPaymentMethod({
+          existing,
+          nextPaymentMethod: input.patch.payment_method,
+          nextPaymentTerm,
+          nextPaymentStatus,
+        }),
         settlement_notes:
           nextPaymentStatus === 'paid' ? existing.settlement_notes : undefined,
         notes: input.patch.notes?.trim() || undefined,

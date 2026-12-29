@@ -17,7 +17,7 @@ import {
   summarizePosLinkedAllowanceHpp,
 } from '../utils/financeAnalytics';
 import { formatDateTime, formatPercent, formatRupiah } from '../utils/format';
-import { resolveOrderItemUnitHpp } from '../utils/posCalculations';
+import { buildMenuHppLookup, resolveOrderItemUnitHpp } from '../utils/posCalculations';
 import { canAccessPage, canViewFinancialProfit } from '../utils/rbac';
 
 interface DashboardPageProps {
@@ -86,13 +86,19 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   // Tidak di-clamp ke 0 supaya kerugian (HPP > omzet) terlihat jujur.
   const canSeeProfit = canViewFinancialProfit(user.role);
   const menuById = new Map(menus.map((m) => [m.id, m]));
+  const menuHppLookup = buildMenuHppLookup(menus);
   let totalEstimatedHpp = 0;
   let totalTax = 0;
   if (canSeeProfit) {
     for (const order of completedOrders) {
       totalTax += Math.max(0, Number(order.tax_amount) || 0);
       for (const item of order.items) {
-        const unitHpp = resolveOrderItemUnitHpp(item, menuById.get(item.menu_id), inventory);
+        const unitHpp = resolveOrderItemUnitHpp(
+          item,
+          menuById.get(item.menu_id),
+          inventory,
+          menuHppLookup
+        );
         totalEstimatedHpp += unitHpp * (Number(item.quantity) || 0);
       }
     }

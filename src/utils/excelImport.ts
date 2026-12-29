@@ -1497,8 +1497,14 @@ export function parseFinanceWorkbook(
       const cleanPaidBy = rawPaidBy && rawPaidBy !== '-' ? rawPaidBy.trim() : '';
       const resolvedPaidByName =
         cleanPaidBy || (resolvedPaymentStatus === 'paid' ? options.defaultRecordedByName : undefined);
+      // Pembelian langsung lunas (cash_immediate) dibayar pada tanggal nota itu sendiri.
+      // Tanggal Pelunasan dari sheet tidak boleh menggeser kas keluar ke tanggal impor.
       const resolvedPaidAtIso =
-        resolvedPaymentStatus === 'paid' ? parsedPaidAtIso ?? parsedDate : undefined;
+        resolvedPaymentStatus === 'paid'
+          ? resolvedPaymentTerm === 'cash_immediate'
+            ? parsedDate
+            : parsedPaidAtIso ?? parsedDate
+          : undefined;
 
       const existing = purchaseGroups.get(invKey);
       if (existing) {

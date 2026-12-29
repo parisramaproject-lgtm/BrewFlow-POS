@@ -527,7 +527,8 @@ export function FinanceDashboardSection({
             <div>
               <p className="text-xs font-semibold">Arus Kas Bersih (Kas Masuk − Kas Keluar)</p>
               <p className="text-[11px] text-white/70">
-                Termasuk modal/investor, penjualan kasir, dan seluruh pengeluaran
+                Termasuk modal/investor dan penjualan kasir; pengeluaran kas kafe/keuntungan kafe
+                (tanpa Owner Lain &amp; Dana Talang)
               </p>
             </div>
             <span
@@ -762,7 +763,8 @@ export function FinanceDashboardSection({
                 Pengeluaran Kafe per Metode Bayar
               </h3>
               <p className="mt-0.5 text-xs text-[#6B7280]">
-                Pembelian stok, aset, operasional yang sudah dibayar + petty cash (masuk Tunai).
+                Pembelian stok, aset, operasional dari kas kafe/keuntungan kafe yang sudah dibayar
+                + petty cash (masuk Tunai). Owner Lain &amp; Dana Talang tidak mengurangi kas kafe.
               </p>
             </div>
             <span className="text-xs font-semibold text-[#6B7280] tabular-nums whitespace-nowrap">
@@ -934,9 +936,10 @@ export function FinanceDashboardSection({
               Saldo Akhir QRIS &amp; Tunai (Per Periode)
             </h3>
             <p className="mt-0.5 text-xs text-[#6B7280]">
-              Kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran sudah dibayar per
-              metode pada periode terpilih saja. Dihitung per periode/bulan, bukan akumulasi saldo
-              bulan sebelumnya. Tunai termasuk petty cash.
+              Kas masuk (POS selesai + pemasukan manual) dikurangi pengeluaran kas kafe yang sudah
+              dibayar per metode pada periode terpilih saja. Dihitung per periode/bulan, bukan
+              akumulasi saldo bulan sebelumnya. Tunai termasuk petty cash. Owner Lain &amp; Dana
+              Talang dikecualikan.
             </p>
           </div>
           <Wallet className="h-4 w-4 shrink-0 text-[#109A58]" />
