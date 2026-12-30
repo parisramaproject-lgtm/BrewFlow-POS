@@ -37,6 +37,7 @@ import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyReportModal';
 import { FinanceActivityLogSection } from '../components/finance/FinanceActivityLogSection';
 import { FinanceDashboardSection } from '../components/finance/FinanceDashboardSection';
+import { FinanceDateRangeFilter } from '../components/finance/FinanceDateRangeFilter';
 import { EditPurchaseModal } from '../components/finance/FinanceEditModals';
 import { FinanceIncomeSection } from '../components/finance/FinanceIncomeSection';
 import { FinancePettyCashConfirmationSection } from '../components/finance/FinancePettyCashConfirmationSection';
@@ -77,7 +78,6 @@ import {
   getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
-  getPaymentTermLabel,
   matchesExpenseStatusFilter,
   resolvePurchasePayeeType,
   resolvePurchasePaymentSource,
@@ -89,6 +89,11 @@ import {
   calculateFinanceDashboardMetrics,
   type FinancePeriodPreset,
 } from '../utils/financeAnalytics';
+import {
+  buildPurchaseSearchText,
+  matchesFinanceDateRange,
+  matchesFinanceSearch,
+} from '../utils/financeSearch';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import {
   findExactInventoryDuplicate,
@@ -296,6 +301,8 @@ export function PurchasingPage() {
     'all'
   );
   const [historySearch, setHistorySearch] = useState('');
+  const [historyDateFrom, setHistoryDateFrom] = useState('');
+  const [historyDateTo, setHistoryDateTo] = useState('');
   const [historyChannelFilter, setHistoryChannelFilter] = useState<'all' | PurchaseChannel>('all');
   const [historyPaymentFilter, setHistoryPaymentFilter] = useState<'all' | ExpensePaymentMethod>(
     'all'
@@ -621,10 +628,12 @@ export function PurchasingPage() {
     historyFundingSourceFilter,
     historyPayeeFilter,
     historySearch,
+    historyDateFrom,
+    historyDateTo,
   ]);
 
   const filteredPurchases = useMemo(() => {
-    const q = historySearch.trim().toLowerCase();
+    const q = historySearch.trim();
     return purchases.filter((po) => {
       if (historyCategoryFilter !== 'all' && po.expense_category !== historyCategoryFilter) {
         return false;
@@ -648,26 +657,11 @@ export function PurchasingPage() {
       if (historyPayeeFilter !== 'all' && resolvePurchasePayeeType(po) !== historyPayeeFilter) {
         return false;
       }
+      if (!matchesFinanceDateRange(po.purchase_date, historyDateFrom, historyDateTo)) {
+        return false;
+      }
       if (!q) return true;
-      const itemNames = po.items.map((i) => i.item_name).join(' ');
-      const haystack = [
-        po.invoice_number,
-        po.supplier_name,
-        getPayeeTypeLabel(resolvePurchasePayeeType(po)),
-        getPaymentTermLabel(resolvePurchasePaymentTerm(po)),
-        getPaymentStatusLabel(resolvePurchasePaymentStatus(po)),
-        getFundingSourceLabel(resolvePurchasePaymentSource(po)),
-        po.paid_by_name ?? '',
-        po.notes ?? '',
-        po.settlement_notes ?? '',
-        po.marketplace_name ?? '',
-        po.purchased_by_name,
-        getExpenseCategoryLabel(po.expense_category),
-        itemNames,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
+      return matchesFinanceSearch(buildPurchaseSearchText(po), q);
     });
   }, [
     purchases,
@@ -678,6 +672,8 @@ export function PurchasingPage() {
     historyFundingSourceFilter,
     historyPayeeFilter,
     historySearch,
+    historyDateFrom,
+    historyDateTo,
   ]);
 
   const paginatedPurchases = useMemo(
@@ -687,6 +683,8 @@ export function PurchasingPage() {
 
   const hasActiveHistoryFilters = Boolean(
     historySearch.trim() ||
+      historyDateFrom ||
+      historyDateTo ||
       historyCategoryFilter !== 'all' ||
       historyChannelFilter !== 'all' ||
       historyPaymentFilter !== 'all' ||
@@ -2867,6 +2865,8 @@ export function PurchasingPage() {
                 type="button"
                 onClick={() => {
                   setHistorySearch('');
+                  setHistoryDateFrom('');
+                  setHistoryDateTo('');
                   setHistoryCategoryFilter('all');
                   setHistoryChannelFilter('all');
                   setHistoryPaymentFilter('all');
@@ -2891,10 +2891,18 @@ export function PurchasingPage() {
                 aria-label="Cari riwayat pembelian dan pengeluaran"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Cari no. nota, penerima, pembayar, sumber dana, atau item..."
+                placeholder="Cari semua detail: no. nota, penerima, item, nominal, tanggal, catatan, metode..."
                 className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
               />
             </div>
+
+            <FinanceDateRangeFilter
+              from={historyDateFrom}
+              to={historyDateTo}
+              onChangeFrom={setHistoryDateFrom}
+              onChangeTo={setHistoryDateTo}
+              testIdPrefix="purchases-date"
+            />
 
             <div className="flex flex-wrap items-center gap-2">
               <Filter className="hidden h-3.5 w-3.5 text-[#6B7280] sm:block" />

@@ -24,11 +24,17 @@ import {
   isOrderCancelled,
   type UnifiedIncomeRow,
 } from '../../utils/financeAnalytics';
+import {
+  buildIncomeRowSearchText,
+  matchesFinanceDateRange,
+  matchesFinanceSearch,
+} from '../../utils/financeSearch';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { DataTablePagination } from '../common/DataTablePagination';
 import { EditIncomeModal } from './FinanceEditModals';
+import { FinanceDateRangeFilter } from './FinanceDateRangeFilter';
 import { SearchableSelect } from '../common/SearchableSelect';
 
 interface FinanceIncomeSectionProps {
@@ -105,6 +111,8 @@ export function FinanceIncomeSection({
   const [sourceFilter, setSourceFilter] = useState<'all' | 'pos_auto' | 'manual'>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'pos_sales' | FinanceIncomeCategoryId>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [editingIncome, setEditingIncome] = useState<FinanceIncomeRecord | null>(null);
@@ -156,19 +164,15 @@ export function FinanceIncomeSection({
   }, [unifiedLedger]);
 
   const filteredLedger = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return unifiedLedger.filter((row) => {
       if (sourceFilter !== 'all' && row.sourceType !== sourceFilter) return false;
       if (categoryFilter !== 'all' && row.categoryId !== categoryFilter) return false;
+      if (!matchesFinanceDateRange(row.date, dateFrom, dateTo)) return false;
       if (!q) return true;
-      return (
-        row.sourceName.toLowerCase().includes(q) ||
-        row.reference.toLowerCase().includes(q) ||
-        row.categoryLabel.toLowerCase().includes(q) ||
-        (row.notes ?? '').toLowerCase().includes(q)
-      );
+      return matchesFinanceSearch(buildIncomeRowSearchText(row), q);
     });
-  }, [unifiedLedger, sourceFilter, categoryFilter, searchQuery]);
+  }, [unifiedLedger, sourceFilter, categoryFilter, searchQuery, dateFrom, dateTo]);
 
   const paginatedLedger = useMemo(
     () => paginateItems(filteredLedger, currentPage, pageSize),
@@ -519,16 +523,31 @@ export function FinanceIncomeSection({
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
               <input
                 type="search"
+                data-testid="income-search-input"
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
                   setCurrentPage(1);
                 }}
-                placeholder="Cari sumber / no. bukti..."
+                placeholder="Cari sumber, no. bukti, kategori, metode, nominal..."
                 aria-label="Cari pemasukan"
-                className="h-9 w-52 rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+                className="h-9 w-60 rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
               />
             </div>
+
+            <FinanceDateRangeFilter
+              from={dateFrom}
+              to={dateTo}
+              onChangeFrom={(value) => {
+                setDateFrom(value);
+                setCurrentPage(1);
+              }}
+              onChangeTo={(value) => {
+                setDateTo(value);
+                setCurrentPage(1);
+              }}
+              testIdPrefix="income-date"
+            />
           </div>
         </div>
 

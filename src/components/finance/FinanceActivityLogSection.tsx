@@ -14,10 +14,16 @@ import type {
   FinanceActivityTargetType,
   UserRole,
 } from '../../types';
+import {
+  buildActivityLogSearchText,
+  matchesFinanceDateRange,
+  matchesFinanceSearch,
+} from '../../utils/financeSearch';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
 import { getRoleDisplayLabel } from '../../utils/rbac';
 import { DataTablePagination } from '../common/DataTablePagination';
+import { FinanceDateRangeFilter } from './FinanceDateRangeFilter';
 import { SearchableSelect } from '../common/SearchableSelect';
 
 interface FinanceActivityLogSectionProps {
@@ -32,6 +38,8 @@ export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionPro
   const [actionFilter, setActionFilter] = useState<'all' | FinanceActivityAction>('all');
   const [targetFilter, setTargetFilter] = useState<'all' | FinanceActivityTargetType>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
@@ -50,19 +58,15 @@ export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionPro
   }, [logs]);
 
   const filteredLogs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return logs.filter((log) => {
       if (actionFilter !== 'all' && log.action !== actionFilter) return false;
       if (targetFilter !== 'all' && log.target_type !== targetFilter) return false;
+      if (!matchesFinanceDateRange(log.created_at, dateFrom, dateTo)) return false;
       if (!q) return true;
-      return (
-        log.actor_name.toLowerCase().includes(q) ||
-        log.reference_number.toLowerCase().includes(q) ||
-        log.record_title.toLowerCase().includes(q) ||
-        log.summary.toLowerCase().includes(q)
-      );
+      return matchesFinanceSearch(buildActivityLogSearchText(log), q);
     });
-  }, [logs, actionFilter, targetFilter, searchQuery]);
+  }, [logs, actionFilter, targetFilter, searchQuery, dateFrom, dateTo]);
 
   const paginatedLogs = useMemo(
     () => paginateItems(filteredLogs, currentPage, pageSize),
@@ -170,16 +174,31 @@ export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionPro
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
               <input
                 type="search"
+                data-testid="activity-search-input"
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
                   setCurrentPage(1);
                 }}
-                placeholder="Cari pelaku / no. nota..."
+                placeholder="Cari pelaku, no. nota, nominal, ringkasan..."
                 aria-label="Cari log aktivitas keuangan"
-                className="h-9 w-52 rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+                className="h-9 w-60 rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
               />
             </div>
+
+            <FinanceDateRangeFilter
+              from={dateFrom}
+              to={dateTo}
+              onChangeFrom={(value) => {
+                setDateFrom(value);
+                setCurrentPage(1);
+              }}
+              onChangeTo={(value) => {
+                setDateTo(value);
+                setCurrentPage(1);
+              }}
+              testIdPrefix="activity-date"
+            />
           </div>
         </div>
 
