@@ -13,6 +13,11 @@ import type {
   PettyCashFinanceApprovalStatus,
   PettyCashTransaction,
 } from '../../types';
+import {
+  buildPettyCashSearchText,
+  matchesFinanceDateRange,
+  matchesFinanceSearch,
+} from '../../utils/financeSearch';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import {
   getPettyCashCategoryLabel,
@@ -23,6 +28,7 @@ import { getRoleDisplayLabel } from '../../utils/rbac';
 import { DataTablePagination } from '../common/DataTablePagination';
 import { ModalPortal } from '../common/ModalPortal';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
+import { FinanceDateRangeFilter } from './FinanceDateRangeFilter';
 
 interface FinancePettyCashConfirmationSectionProps {
   transactions: PettyCashTransaction[];
@@ -55,6 +61,8 @@ export function FinancePettyCashConfirmationSection({
   );
   const [typeFilter, setTypeFilter] = useState<'all' | 'expense' | 'topup'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -63,7 +71,7 @@ export function FinancePettyCashConfirmationSection({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return [...transactions]
       .sort((a, b) => {
         const sa = resolvePettyCashApprovalStatus(a) === 'pending' ? 0 : 1;
@@ -75,16 +83,11 @@ export function FinancePettyCashConfirmationSection({
         const status = resolvePettyCashApprovalStatus(tx);
         if (statusFilter !== 'all' && status !== statusFilter) return false;
         if (typeFilter !== 'all' && tx.entry_type !== typeFilter) return false;
+        if (!matchesFinanceDateRange(tx.transaction_date, dateFrom, dateTo)) return false;
         if (!q) return true;
-        return (
-          tx.title.toLowerCase().includes(q) ||
-          tx.reference_number.toLowerCase().includes(q) ||
-          tx.recorded_by_name.toLowerCase().includes(q) ||
-          (tx.recipient || '').toLowerCase().includes(q) ||
-          getPettyCashCategoryLabel(tx.category).toLowerCase().includes(q)
-        );
+        return matchesFinanceSearch(buildPettyCashSearchText(tx), q);
       });
-  }, [transactions, statusFilter, typeFilter, searchQuery]);
+  }, [transactions, statusFilter, typeFilter, searchQuery, dateFrom, dateTo]);
 
   const paginated = useMemo(
     () => paginateItems(filtered, page, pageSize),
@@ -255,15 +258,30 @@ export function FinancePettyCashConfirmationSection({
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
               <input
                 type="text"
+                data-testid="finance-pc-search-input"
+                aria-label="Cari transaksi petty cash"
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Cari ref, keperluan, staf..."
-                className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#9CA3AF] focus:border-[#109A58] focus:bg-white focus:outline-none sm:w-52"
+                placeholder="Cari ref, keperluan, staf, nominal, catatan..."
+                className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#9CA3AF] focus:border-[#109A58] focus:bg-white focus:outline-none sm:w-64"
               />
             </div>
+            <FinanceDateRangeFilter
+              from={dateFrom}
+              to={dateTo}
+              onChangeFrom={(value) => {
+                setDateFrom(value);
+                setPage(1);
+              }}
+              onChangeTo={(value) => {
+                setDateTo(value);
+                setPage(1);
+              }}
+              testIdPrefix="finance-pc-date"
+            />
             <select
               aria-label="Filter jenis petty cash"
               value={typeFilter}
